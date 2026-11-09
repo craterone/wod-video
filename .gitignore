@@ -1,0 +1,9 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local/generated media and transcription artifacts
+# Keep the background source image used by video.py.
+data/*
+!data/input.png
