@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -64,9 +65,16 @@ def whisperx_transcribe(audio_path: Path, model_name: str = "base") -> dict:
     return payload
 
 
+def ends_segment(token: str) -> bool:
+    """Treat punctuation at the end of a token as a segment boundary."""
+    token = token.rstrip('"\'”’»)]}')
+    return bool(token) and unicodedata.category(token[-1]).startswith("P")
+
+
 def write_ass(words: list[dict], path: Path = ASS_FILE) -> None:
-    # Each word gets a cue with previous/current/next context. The current word
-    # occupies the middle row and uses a contrasting highlight color.
+    # Keep each punctuation-delimited segment on one line. Every word receives
+    # its own timed cue; only that word is highlighted while the full segment
+    # remains visible. Joining tokens explicitly inserts spaces between words.
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 896
@@ -76,25 +84,37 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Normal,DejaVu Sans,42,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,0,0,0,0,100,100,0,0,1,2,0,5,35,35,0,1
-Style: Active,DejaVu Sans,54,&H0000F5FF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,2,0,5,35,35,0,1
+Style: Normal,DejaVu Sans,36,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,0,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
+Style: Active,DejaVu Sans,42,&H0000F5FF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     rows = []
+    segments: list[tuple[int, int]] = []
+    segment_start = 0
     for i, item in enumerate(words):
-        start = float(item["start"])
-        next_start = float(words[i + 1]["start"]) if i + 1 < len(words) else float(item["end"])
-        end = max(start + 0.08, next_start)
-        previous = ass_escape(words[i - 1]["word"]) if i > 0 else ""
-        current = ass_escape(item["word"])
-        following = ass_escape(words[i + 1]["word"]) if i + 1 < len(words) else ""
-        # Three fixed rows: previous above, active in the middle, next below.
-        text = (f"{{\\an5\\pos(448,270)}}{previous}"
-                f"\\N{{\\rActive\\an5\\pos(448,365)}}{current}"
-                f"\\N{{\\rNormal\\an5\\pos(448,460)}}{following}")
-        rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Normal,,0,0,0,,{text}")
+        if ends_segment(str(item.get("word", ""))) or i == len(words) - 1:
+            segments.append((segment_start, i + 1))
+            segment_start = i + 1
+
+    for first, stop in segments:
+        tokens = [ass_escape(str(words[j]["word"]).strip()) for j in range(first, stop)]
+        for active_index in range(first, stop):
+            start = float(words[active_index]["start"])
+            next_start = (float(words[active_index + 1]["start"])
+                          if active_index + 1 < len(words)
+                          else float(words[active_index]["end"]))
+            end = max(start + 0.08, next_start)
+            rendered = []
+            for offset, token in enumerate(tokens):
+                if first + offset == active_index:
+                    rendered.append(r"{\rActive}" + token + r"{\rNormal}")
+                else:
+                    rendered.append(token)
+            line = " ".join(rendered)
+            text = r"{\an5\pos(448,600)}" + line
+            rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Normal,,0,0,0,,{text}")
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 
@@ -106,8 +126,8 @@ def make_video(words: list[dict], background: Path, audio: Path, output: Path) -
     if not words:
         raise RuntimeError("WhisperX returned no aligned word timestamps.")
     write_ass(words)
-    # Use the still image as a full-frame background; ASS handles timed three-row
-    # word-by-word scrolling/highlighting. Audio determines final video duration.
+    # ASS keeps one complete punctuation-delimited segment on screen and
+    # highlights the currently spoken word.
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", str(background),
         "-i", str(audio), "-vf", f"ass={ASS_FILE}",
