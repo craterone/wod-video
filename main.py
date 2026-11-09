@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
-from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
@@ -47,38 +45,56 @@ def extract_word_and_audio(html_path: Path = HTML_FILE) -> dict:
         heading = soup.select_one("h2")
         word = heading.get_text(" ", strip=True) if heading else ""
 
-    candidates = []
-    for tag in soup.select("audio[src], audio source[src], source[src], a[href]"):
-        raw = tag.get("src") or tag.get("href") or ""
-        if raw and re.search(r"\.(mp3|wav|m4a|ogg)(?:[?#]|$)", raw, re.I):
-            candidates.append(urljoin(DEFAULT_URL, raw))
+    # Resolve the actual podcast media URL through the Art19 episode API.
+    player = soup.select_one("[data-episode-id]")
+    episode_id = player.get("data-episode-id", "").strip() if player else ""
+    api_base_url = player.get("data-api-url", "").strip().rstrip("/") if player else ""
+    if not episode_id:
+        raise RuntimeError("Could not locate data-episode-id in the downloaded HTML.")
+    if not api_base_url.startswith(("https://", "http://")):
+        raise RuntimeError("Could not locate a valid data-api-url in the downloaded HTML.")
 
-    # MW pages often embed audio paths in JSON/script data rather than audio tags.
-    if not candidates:
-        text = str(soup)
-        patterns = [
-            r'https?://[^"\\\']+?\.(?:mp3|wav|m4a)(?:\?[^"\\\']*)?',
-            r'["\\\']([^"\\\']*(?:\.mp3|\.wav|\.m4a)(?:\?[^"\\\']*)?)["\\\']',
-        ]
-        for pattern in patterns:
-            for match in re.findall(pattern, text, flags=re.I):
-                candidates.append(urljoin(DEFAULT_URL, match))
-            if candidates:
-                break
+    api_url = f"{api_base_url}/episodes/{episode_id}?content_only=true"
+    print(f"Resolving Art19 episode: {episode_id}")
+    with requests.Session(impersonate="chrome", default_headers=False) as session:
+        response = session.get(
+            api_url,
+            headers={
+                "Accept": "application/json",
+                "Referer": DEFAULT_URL,
+                "Origin": "https://www.merriam-webster.com",
+            },
+            timeout=45,
+        )
+        response.raise_for_status()
+        try:
+            episode = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Art19 returned invalid JSON for episode {episode_id}.") from exc
 
-    # Prefer a pronunciation/audio URL over unrelated page audio.
-    candidates = list(dict.fromkeys(candidates))
-    audio_url = next((u for u in candidates if "mw" in u.lower() or "audio" in u.lower()), None)
-    audio_url = audio_url or (candidates[0] if candidates else None)
+    audio_url = (
+        episode.get("content", {})
+        .get("media", {})
+        .get("mp3", {})
+        .get("url")
+    )
+    if not isinstance(audio_url, str) or not audio_url.startswith(("https://", "http://")):
+        raise RuntimeError(
+            f"Art19 response does not contain content.media.mp3.url for episode {episode_id}."
+        )
 
     # Fallback headword extraction from common MW page selectors.
     if not word:
         node = soup.select_one(".word-header-txt, .word-and-pronunciation h1, .word-header h1")
         word = node.get_text(" ", strip=True) if node else ""
 
-    if not audio_url:
-        raise RuntimeError("Could not locate an audio URL in the downloaded HTML.")
-    result = {"word": word, "audio_url": audio_url, "page_url": DEFAULT_URL}
+    result = {
+        "word": word,
+        "audio_url": audio_url,
+        "episode_id": episode_id,
+        "episode_api_url": api_url,
+        "page_url": DEFAULT_URL,
+    }
     (DATA / "metadata.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Headword: {word or '(not found)'}")
     print(f"Audio URL: {audio_url}")
