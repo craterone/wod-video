@@ -71,10 +71,31 @@ def ends_segment(token: str) -> bool:
     return bool(token) and unicodedata.category(token[-1]).startswith("P")
 
 
+def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -> list[tuple[int, int]]:
+    """Split on punctuation first, then wrap long segments into readable chunks."""
+    punctuation_segments: list[tuple[int, int]] = []
+    start = 0
+    for i, item in enumerate(words):
+        if ends_segment(str(item.get("word", ""))) or i == len(words) - 1:
+            punctuation_segments.append((start, i + 1))
+            start = i + 1
+
+    chunks: list[tuple[int, int]] = []
+    for first, stop in punctuation_segments:
+        chunk_start = first
+        for i in range(first, stop):
+            candidate = [str(words[j].get("word", "")).strip() for j in range(chunk_start, i + 1)]
+            if i > chunk_start and (len(candidate) > max_words or len(" ".join(candidate)) > max_chars):
+                chunks.append((chunk_start, i))
+                chunk_start = i
+        if chunk_start < stop:
+            chunks.append((chunk_start, stop))
+    return chunks
+
+
 def write_ass(words: list[dict], path: Path = ASS_FILE) -> None:
-    # Keep each punctuation-delimited segment on one line. Every word receives
-    # its own timed cue; only that word is highlighted while the full segment
-    # remains visible. Joining tokens explicitly inserts spaces between words.
+    # Three-row karaoke layout: previous segment above, active segment centered,
+    # and next segment below. Side rows slide toward the center and fade subtly.
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 896
@@ -84,37 +105,44 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Side,DejaVu Sans,29,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,0,0,0,0,100,100,0,0,1,1.5,0,5,28,28,0,1
 Style: Normal,DejaVu Sans,36,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,0,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
 Style: Active,DejaVu Sans,42,&H0000F5FF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    rows = []
-    segments: list[tuple[int, int]] = []
-    segment_start = 0
-    for i, item in enumerate(words):
-        if ends_segment(str(item.get("word", ""))) or i == len(words) - 1:
-            segments.append((segment_start, i + 1))
-            segment_start = i + 1
+    chunks = split_segments(words)
+    rows: list[str] = []
 
-    for first, stop in segments:
-        tokens = [ass_escape(str(words[j]["word"]).strip()) for j in range(first, stop)]
+    def chunk_text(first: int, stop: int) -> str:
+        return " ".join(ass_escape(str(words[j].get("word", "")).strip()) for j in range(first, stop))
+
+    for chunk_index, (first, stop) in enumerate(chunks):
+        chunk_start = float(words[first]["start"])
+        chunk_end = float(words[stop - 1]["end"])
+        start_ts, end_ts = ass_time(chunk_start), ass_time(max(chunk_start + 0.1, chunk_end))
+
+        if chunk_index > 0:
+            upper = chunk_text(*chunks[chunk_index - 1])
+            text = r"{\an5\move(448,420,448,440,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + upper
+            rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
+        if chunk_index + 1 < len(chunks):
+            lower = chunk_text(*chunks[chunk_index + 1])
+            text = r"{\an5\move(448,780,448,760,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + lower
+            rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
+
         for active_index in range(first, stop):
-            start = float(words[active_index]["start"])
-            next_start = (float(words[active_index + 1]["start"])
-                          if active_index + 1 < len(words)
-                          else float(words[active_index]["end"]))
-            end = max(start + 0.08, next_start)
+            word_start = float(words[active_index]["start"])
+            next_start = float(words[active_index + 1]["start"]) if active_index + 1 < stop else chunk_end
+            word_end = max(word_start + 0.08, next_start)
             rendered = []
-            for offset, token in enumerate(tokens):
-                if first + offset == active_index:
-                    rendered.append(r"{\rActive}" + token + r"{\rNormal}")
-                else:
-                    rendered.append(token)
-            line = " ".join(rendered)
-            text = r"{\an5\pos(448,600)}" + line
-            rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Normal,,0,0,0,,{text}")
+            for index in range(first, stop):
+                token = ass_escape(str(words[index].get("word", "")).strip())
+                rendered.append((r"{\rActive}" + token + r"{\rNormal}") if index == active_index else token)
+            text = r"{\an5\pos(448,600)}" + " ".join(rendered)
+            rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{text}")
+
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 
@@ -126,8 +154,7 @@ def make_video(words: list[dict], background: Path, audio: Path, output: Path) -
     if not words:
         raise RuntimeError("WhisperX returned no aligned word timestamps.")
     write_ass(words)
-    # ASS keeps one complete punctuation-delimited segment on screen and
-    # highlights the currently spoken word.
+    # ASS shows the active segment between two softly animated neighboring segments.
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", str(background),
         "-i", str(audio), "-vf", f"ass={ASS_FILE}",
