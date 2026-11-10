@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -158,17 +157,13 @@ def write_subtitles(words: list[dict]) -> None:
     print(f"Saved {len(words)} word captions: {SRT_FILE}, {VTT_FILE}")
 
 def main():
-    model = sys.argv[1] if len(sys.argv) > 1 else "base"
+    """Fetch today's WOTD page and download its pronunciation audio."""
     download_html()
     metadata = extract_word_and_audio()
-    audio = download_audio(metadata["audio_url"])
-    result = transcribe_word_level(audio, model, metadata.get("word", ""))
-    print("\n=== TRANSCRIPT ===")
-    print(result["text"])
-    print("\n=== WORD-LEVEL CAPTIONS ===")
-    for w in result["words"]:
-        print(f'{w["start"]:7.3f} --> {w["end"]:7.3f}  {w["word"]}')
-    print(f"\nOutputs: {DATA}")
+    download_audio(metadata["audio_url"])
+    print("\nCrawl/download complete.")
+    print(f"Word: {metadata['word']}")
+    print(f"Audio: {AUDIO_FILE}")
 
 if __name__ == "__main__":
     main()

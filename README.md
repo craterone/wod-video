@@ -1,32 +1,39 @@
 # wod-video
 
-## Stage 1: Merriam-Webster WOTD
+## One-command pipeline
+
+Run the complete workflow (crawl page → resolve Art19 audio → download MP3 → Whisper word timestamps → render video):
 
 ```bash
-.venv/bin/python main.py base
+.venv/bin/python run.py --model base
 ```
 
-Downloads the Word of the Day page and pronunciation audio, then writes word timestamps and SRT/VTT captions.
+The generated video is `data/wod_video.mp4`. The background image must exist at `data/input.png`.
 
-## Stage 2: WhisperX + scrolling-caption video
+## Individual stages
 
-Place the uploaded background image at `data/input.png`, then run:
+Run only the crawler and audio download:
+
+```bash
+.venv/bin/python main.py
+```
+
+Render video from the downloaded audio (without crawling again):
 
 ```bash
 .venv/bin/python video.py --model base
 ```
 
-The script runs WhisperX ASR + forced alignment, writes `data/words.json` and `data/captions.ass`, then burns a three-row rolling word caption into the still background and muxes the original audio using FFmpeg.
+The video stage uses OpenAI Whisper's native `word_timestamps=True` output (no WhisperX or forced-alignment model), writes `data/words.json` and `data/captions.ass`, then burns the three-row rolling word captions into the background and muxes the original audio with FFmpeg.
 
-### WhisperX environment
+Supported models: `tiny`, `base`, `small`, `medium`, `large`. The device is selected automatically: CUDA when available, otherwise CPU.
 
-WhisperX 3.8.x requires PyTorch 2.8.x, torchaudio 2.8.x, torchvision 0.23.x, pyannote-audio 4.x, and torchcodec. On CPU-only Linux, install CPU PyTorch wheels first from the official PyTorch CPU wheel index, then install the project requirements:
+## Dependencies
 
 ```bash
-.venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.* torchaudio==2.8.* torchvision==0.23.*
-.venv/bin/pip install -r requirements.txt
+./install.sh
 ```
 
 FFmpeg must be installed with libass support (`ffmpeg -filters | grep ass`).
 
-Outputs: `data/words.json`, `data/captions.ass`, `data/wod_video.mp4`.
+Outputs: `data/word_of_the_day.html`, `data/metadata.json`, `data/audio.mp3`, `data/words.json`, `data/captions.ass`, `data/wod_video.mp4`.

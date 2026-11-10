@@ -1,6 +1,5 @@
 curl_cffi>=0.13
 beautifulsoup4>=4.12
 lxml>=5
-whisperx==3.8.6
-
+openai-whisper>=20250625
 requests>=2.31
