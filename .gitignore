@@ -7,3 +7,4 @@ __pycache__/
 # Keep the background source image used by video.py.
 data/*
 !data/input.png
+!data/1.mp3

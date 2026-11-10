@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 
 
-def run(model: str = "base") -> Path:
+def run(model: str = "medium") -> Path:
     print("\n========== WOD VIDEO PIPELINE ==========")
     print("[1/4] Crawl Merriam-Webster Word of the Day")
     html_path = Path(download_html())
@@ -45,7 +45,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Crawl Merriam-Webster WOTD, download audio, transcribe with Whisper, and generate a video."
     )
-    parser.add_argument("--model", default="base", choices=["tiny", "base", "small", "medium", "large"])
+    parser.add_argument("--model", default="medium", choices=["tiny", "base", "small", "medium", "large"])
     args = parser.parse_args()
     run(args.model)
 

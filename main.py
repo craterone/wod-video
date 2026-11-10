@@ -108,7 +108,7 @@ def download_audio(url: str, output_path: Path = AUDIO_FILE) -> Path:
     print(f"Saved audio: {output_path} ({output_path.stat().st_size:,} bytes)")
     return output_path
 
-def transcribe_word_level(audio_path: Path, model_name: str = "base", headword: str = "") -> dict:
+def transcribe_word_level(audio_path: Path, model_name: str = "medium", headword: str = "") -> dict:
     """Run OpenAI Whisper and use its word-level timestamps."""
     import whisper
 

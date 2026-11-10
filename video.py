@@ -13,6 +13,7 @@ BACKGROUND = DATA / "input.png"
 WORDS_JSON = DATA / "words.json"
 ASS_FILE = DATA / "captions.ass"
 OUTPUT = DATA / "wod_video.mp4"
+INTRO_AUDIO = DATA / "1.mp3"
 
 
 def ass_time(seconds: float) -> str:
@@ -27,7 +28,7 @@ def ass_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", " ")
 
 
-def whisper_transcribe(audio_path: Path, model_name: str = "base") -> dict:
+def whisper_transcribe(audio_path: Path, model_name: str = "medium") -> dict:
     """Transcribe with OpenAI Whisper and its native word-level timestamps."""
     import torch
     import whisper
@@ -140,12 +141,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         if chunk_index > 0:
             upper = chunk_text(*chunks[chunk_index - 1])
-            text = r"{\an5\move(448,375,448,390,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + upper
+            text = r"{\an5\move(448,175,448,190,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + upper
             rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
         if chunk_index + 1 < len(chunks):
             next_first, next_stop = chunks[chunk_index + 1]
             lower = chunk_text(next_first, next_stop)
-            text = r"{\an5\move(448,605,448,590,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + lower
+            text = r"{\an5\move(448,405,448,390,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + lower
             rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
 
             # During the silent gap, keep both neighboring sentences visible:
@@ -154,8 +155,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             pause_end = float(words[next_first]["start"])
             if pause_end - pause_start >= 0.06:
                 current = chunk_text(first, stop)
-                upper_pause = r"{\an5\pos(448,390)\fad(0,120)\blur0.5\fscx96\fscy96}" + current
-                lower_pause = r"{\an5\pos(448,590)\fad(0,120)\blur0.5\fscx96\fscy96}" + lower
+                upper_pause = r"{\an5\pos(448,190)\fad(0,120)\blur0.5\fscx96\fscy96}" + current
+                lower_pause = r"{\an5\pos(448,390)\fad(0,120)\blur0.5\fscx96\fscy96}" + lower
                 rows.append(
                     f"Dialogue: 0,{ass_time(pause_start)},{ass_time(pause_end)},Side,,0,0,0,,{upper_pause}"
                 )
@@ -173,29 +174,57 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 rendered.append((r"{\rActive}" + token + r"{\rNormal}") if index == active_index else token)
             # Keep the center row on a higher layer and start it on the exact
             # word timestamp, synchronized with both side rows.
-            text = r"{\an5\pos(448,490)}" + " ".join(rendered)
+            text = r"{\an5\pos(448,290)}" + " ".join(rendered)
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{text}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 
-def make_video(words: list[dict], background: Path, audio: Path, output: Path) -> None:
+def make_video(
+    words: list[dict],
+    background: Path,
+    audio: Path,
+    output: Path,
+    intro_audio: Path | None = INTRO_AUDIO,
+) -> None:
     if not background.exists():
         raise FileNotFoundError(
             f"Background image missing: {background}. Put the uploaded image at data/input.png."
         )
     if not words:
         raise RuntimeError("Whisper returned no word timestamps.")
+    if not audio.exists():
+        raise FileNotFoundError(f"WOD audio missing: {audio}")
+    if intro_audio is not None and not intro_audio.exists():
+        raise FileNotFoundError(f"Intro audio missing: {intro_audio}")
+
     write_ass(words)
-    # ASS shows the active segment between two softly animated neighboring segments.
+    # Lower the WOD narration to 20% from 1s through 4s, then mix the cue
+    # audio starting at 1s. Keep the WOD track as the output duration master.
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", str(background),
-        "-i", str(audio), "-vf", f"ass={ASS_FILE}",
+        "-i", str(audio),
+    ]
+    if intro_audio is not None:
+        cmd.extend([
+            "-i", str(intro_audio),
+            "-filter_complex",
+            "[1:a]volume=0.2:enable='between(t,0,4)'[wod];"
+            "[2:a]adelay=1000|1000[cue];"
+            "[wod][cue]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            "alimiter=limit=0.95:level=false[aout]",
+            "-map", "0:v:0", "-map", "[aout]",
+        ])
+    else:
+        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+
+    cmd.extend([
+        "-vf", f"ass={ASS_FILE}",
         "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         "-tune", "stillimage", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
         str(output),
-    ]
+    ])
     print("[FFmpeg] " + " ".join(cmd))
     subprocess.run(cmd, check=True)
     print(f"[Done] {output} ({output.stat().st_size:,} bytes)")
@@ -203,7 +232,7 @@ def make_video(words: list[dict], background: Path, audio: Path, output: Path) -
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default="base", help="OpenAI Whisper model: tiny/base/small/medium/large")
+    parser.add_argument("--model", default="medium", help="OpenAI Whisper model: tiny/base/small/medium/large")
     parser.add_argument("--background", type=Path, default=BACKGROUND)
     parser.add_argument("--audio", type=Path, default=AUDIO)
     parser.add_argument("--output", type=Path, default=OUTPUT)
