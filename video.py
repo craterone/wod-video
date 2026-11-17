@@ -16,7 +16,7 @@ BACKGROUND = DATA / "input.png"
 WORDS_JSON = DATA / "words.json"
 ASS_FILE = DATA / "captions.ass"
 OUTPUT = DATA / "wod_video.mp4"
-INTRO_AUDIO = DATA / "1.mp3"
+INTRO_AUDIO = DATA / "1.m4a"
 WORD_CARD = DATA / "word_card.png"
 WOD_SOURCE_DIR = Path("/workspace/wod")
 
@@ -104,7 +104,7 @@ def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -
     return chunks
 
 
-def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None) -> None:
+def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None, underline_indices: set[int] | None = None, meanings: dict[int, str] | None = None) -> None:
     """Render lyric-scroll captions while omitting selected vocabulary words."""
     header = """[Script Info]
 ScriptType: v4.00+
@@ -120,6 +120,7 @@ Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0
 Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 Style: Mask,Liberation Sans,40,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,20,20,0,1
 Style: MaskSide,Liberation Sans,38,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,24,24,0,1
+Style: Meaning,Liberation Sans,28,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,20,20,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -130,6 +131,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     font_side = ImageFont.truetype(font_path, 38)
     words = [dict(item) for item in words]
     masked_indices = masked_indices or set()
+    underline_indices = underline_indices or set()
+    meanings = meanings or {}
     chunks = split_segments(words)
     for previous, current in zip(chunks, chunks[1:]):
         previous_end = float(words[previous[1] - 1]["end"])
@@ -143,7 +146,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # Keep the first character and replace every remaining character
             # with a hyphen. This preserves character count without overlays.
             raw = raw[0] + "-" * max(0, len(raw) - 1)
-        return ass_escape(raw)
+        rendered = ass_escape(raw)
+        if index in underline_indices:
+            rendered = r"{\u1}" + rendered + r"{\u0}"
+        return rendered
 
     def chunk_text(bounds: tuple[int, int], fallback_style: str, active_index: int | None = None) -> str:
         first, stop = bounds
@@ -216,6 +222,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 t_end = max(t_start + 1, round((word_end - word_start) * 1000))
                 center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{chunk_text(chunk_bounds, 'Normal', active_index)}")
+            if active_index in meanings:
+                meaning = ass_escape(meanings[active_index])
+                meaning_tag = r"{\an5\pos(448,425)}"
+                rows.append(f"Dialogue: 2,{ass_time(word_start)},{ass_time(word_end)},Meaning,,0,0,0,,{meaning_tag}{meaning}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 

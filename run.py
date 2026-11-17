@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
+import sys
 from pathlib import Path
 
 from main import download_audio, download_html, extract_word_and_audio
@@ -30,8 +32,12 @@ def run(model: str = "medium", refresh_vocab: bool = False) -> Path:
     if not result.get("words"):
         raise RuntimeError("Whisper returned no word-level timestamps; refusing to render an empty video.")
 
+    # Render the full three-stage learning video (first pass, 2.m4a cover interlude, replay).
+    if refresh_vocab:
+        subprocess.run([sys.executable, str(ROOT / "build_three_stage.py"), "--refresh-vocab"], check=True)
+    else:
+        subprocess.run([sys.executable, str(ROOT / "build_three_stage.py")], check=True)
     output = DATA / "wod_video.mp4"
-    make_video(result["words"], DATA / "input.png", audio_path, output, vocabulary_refresh=refresh_vocab)
 
     print("\n========== PIPELINE COMPLETE ==========")
     print(f"Word:   {metadata['word']}")
