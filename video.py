@@ -148,7 +148,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             raw = raw[0] + "-" * max(0, len(raw) - 1)
         rendered = ass_escape(raw)
         if index in underline_indices:
-            rendered = r"{\u1}" + rendered + r"{\u0}"
+            rendered = r"{\u1\c&H00B469FF&}" + rendered + r"{\u0\c&H00FFFFFF&}"
         return rendered
 
     def chunk_text(bounds: tuple[int, int], fallback_style: str, active_index: int | None = None) -> str:
