@@ -120,7 +120,7 @@ Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0
 Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 Style: Mask,Liberation Sans,40,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,20,20,0,1
 Style: MaskSide,Liberation Sans,38,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,24,24,0,1
-Style: Meaning,Liberation Sans,28,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,20,20,0,1
+Style: Meaning,Noto Sans CJK SC,42,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,20,20,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -224,7 +224,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{chunk_text(chunk_bounds, 'Normal', active_index)}")
             if active_index in meanings:
                 meaning = ass_escape(meanings[active_index])
-                meaning_tag = r"{\an5\pos(448,425)}"
+                meaning_tag = r"{\an5\pos(448,555)}"
                 rows.append(f"Dialogue: 2,{ass_time(word_start)},{ass_time(word_end)},Meaning,,0,0,0,,{meaning_tag}{meaning}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
