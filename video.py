@@ -105,7 +105,7 @@ def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -
 
 
 def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None) -> None:
-    """Render a five-row, tightly spaced lyric scroll using cached word timestamps."""
+    """Render lyric-scroll captions while omitting selected vocabulary words."""
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 896
@@ -118,11 +118,16 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Side,Liberation Sans,38,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,24,24,0,1
 Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
-Style: Mask,Liberation Sans,40,&HFF000000,&H000000FF,&HFF000000,&H01808080,1,0,0,0,100,100,0,0,3,0,0,5,20,20,0,1
+Style: Mask,Liberation Sans,40,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,20,20,0,1
+Style: MaskSide,Liberation Sans,38,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,24,24,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    from PIL import ImageFont
+    font_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    font_normal = ImageFont.truetype(font_path, 40)
+    font_side = ImageFont.truetype(font_path, 38)
     words = [dict(item) for item in words]
     masked_indices = masked_indices or set()
     chunks = split_segments(words)
@@ -132,20 +137,43 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if abs(previous_end - current_start) > 0.01:
             words[current[0]]["start"] = round(previous_end - 0.01, 3)
 
-    def render_token(index: int, fallback_style: str) -> str:
-        token = ass_escape(str(words[index].get("word", "")).strip())
-        if index in masked_indices:
-            return r"{\rMask\bord0\blur0}" + token + rf"{{\r{fallback_style}}}"
-        return token
+    def token_text(index: int) -> str:
+        raw = str(words[index].get("word", "")).strip()
+        if index in masked_indices and raw:
+            # Keep the first character and replace every remaining character
+            # with a hyphen. This preserves character count without overlays.
+            raw = raw[0] + "-" * max(0, len(raw) - 1)
+        return ass_escape(raw)
 
-    def chunk_text(bounds: tuple[int, int], fallback_style: str = "Side") -> str:
+    def chunk_text(bounds: tuple[int, int], fallback_style: str, active_index: int | None = None) -> str:
         first, stop = bounds
-        return " ".join(render_token(j, fallback_style) for j in range(first, stop))
+        rendered = []
+        for j in range(first, stop):
+            token = token_text(j)
+            if j == active_index and fallback_style == "Normal":
+                token = r"{\rActive}" + token + r"{\rNormal}"
+            rendered.append(token)
+        return " ".join(rendered)
+
+
+    def word_centers(bounds: tuple[int, int], font, scale: float = 1.0) -> dict[int, int]:
+        first, stop = bounds
+        texts = [str(words[j].get("word", "")).strip() for j in range(first, stop)]
+        widths = [font.getlength(t) * scale for t in texts]
+        space = font.getlength(" ") * scale
+        total = sum(widths) + space * max(0, len(widths) - 1)
+        cursor = 448.0 - total / 2
+        result = {}
+        for j, width in zip(range(first, stop), widths):
+            result[j] = round(cursor + width / 2)
+            cursor += width + space
+        return result
 
     rows: list[str] = []
     scroll_ms = 360
     row_step = 50
     for chunk_index, (first, stop) in enumerate(chunks):
+        chunk_bounds = (first, stop)
         chunk_start = float(words[first]["start"])
         chunk_end = float(words[stop - 1]["end"])
         next_start = float(words[chunks[chunk_index + 1][0]]["start"]) if chunk_index + 1 < len(chunks) else chunk_end
@@ -155,22 +183,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         transition_span = max(0.001, display_end - transition_start)
         move_start = max(0, round((transition_start - chunk_start) * 1000))
         move_end = duration_ms
-        # Seven visible rows: shift the five-row window down by one row and
-        # extend the clip by one row at both its top and bottom.
         center_y = 340
         clip = r"\clip(0,190,896,490)"
 
+        # Side rows: each mask is its own one-word ASS event. BorderStyle=3
+        # only reliably creates an opaque box for a complete dialogue event;
+        # inline style resets inside a multi-word line are ignored by libass.
         for offset in (-3, -2, -1, 1, 2, 3):
             neighbor_index = chunk_index + offset
             if not (0 <= neighbor_index < len(chunks)):
                 continue
+            neighbor_bounds = chunks[neighbor_index]
             y = center_y + offset * row_step
-            # No per-cue fade: adjacent cues overlap slightly so a frame-boundary
-            # cannot expose the background between the outgoing and incoming rows.
             side_end = display_end + (0.06 if chunk_index + 1 < len(chunks) else 0.0)
             tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\blur0.25\fscx98\fscy98{clip}}}"
-            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index], 'Side')}")
+            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(neighbor_bounds, 'Side')}")
 
+        centers = word_centers(chunk_bounds, font_normal)
         for active_index in range(first, stop):
             word_start = float(words[active_index]["start"])
             word_end = float(words[active_index + 1]["start"]) if active_index + 1 < stop else next_start
@@ -186,16 +215,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 t_start = max(0, round((segment_start - word_start) * 1000))
                 t_end = max(t_start + 1, round((word_end - word_start) * 1000))
                 center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
-            rendered = []
-            for index in range(first, stop):
-                token = render_token(index, "Normal")
-                if index == active_index and index not in masked_indices:
-                    token = r"{\rActive}" + token + r"{\rNormal}"
-                rendered.append(token)
-            rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{' '.join(rendered)}")
+            rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{chunk_text(chunk_bounds, 'Normal', active_index)}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
-
 
 def generate_word_poster(output_path: Path = WORD_CARD) -> Path:
     """Generate the opening poster with /workspace/wod's word-card logic."""
@@ -305,7 +327,7 @@ def make_video(
     masked_indices = vocabulary_word_indices(words, vocab)
     if len(masked_indices) < 10:
         raise RuntimeError(f"Only {len(masked_indices)} selected word occurrences could be mapped to subtitle timestamps.")
-    print("[Vocabulary] Frosted-glass masking:")
+    print("[Vocabulary] Omitting selected words from captions:")
     for item in vocab:
         print(f"  {item['lemma']} | {item['text']} | {item['zh_meaning']}")
     write_ass(words, masked_indices=masked_indices)
