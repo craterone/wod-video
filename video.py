@@ -222,10 +222,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 t_end = max(t_start + 1, round((word_end - word_start) * 1000))
                 center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{chunk_text(chunk_bounds, 'Normal', active_index)}")
-            if active_index in meanings:
-                meaning = ass_escape(meanings[active_index])
-                meaning_tag = r"{\an5\pos(448,555)}"
-                rows.append(f"Dialogue: 2,{ass_time(word_start)},{ass_time(word_end)},Meaning,,0,0,0,,{meaning_tag}{meaning}")
+
+    # Meaning cards use two fixed FIFO slots. Each card starts 1.0s before
+    # its word and remains 1.0s after it; when a third card arrives, it
+    # immediately replaces the oldest card (rather than waiting for a slot).
+    meaning_items = []
+    for word_index, value in sorted(meanings.items(), key=lambda item: float(words[item[0]]["start"])):
+        if not (0 <= word_index < len(words)):
+            continue
+        start = max(0.0, float(words[word_index]["start"]) - 1.0)
+        end = float(words[word_index]["end"]) + 1.0
+        meaning_items.append((start, end, ass_escape(value)))
+
+    for i, (start, natural_end, meaning) in enumerate(meaning_items):
+        # The item two arrivals later takes this item's slot.
+        end = min(natural_end, meaning_items[i + 2][0]) if i + 2 < len(meaning_items) else natural_end
+        if end <= start:
+            continue
+        y = 555 if i % 2 == 0 else 625
+        meaning_tag = rf"{{\an5\pos(448,{y})}}"
+        rows.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Meaning,,0,0,0,,{meaning_tag}{meaning}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
