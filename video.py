@@ -140,38 +140,44 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for chunk_index, (first, stop) in enumerate(chunks):
         chunk_start = float(words[first]["start"])
         chunk_end = float(words[stop - 1]["end"])
-        display_end = float(words[chunks[chunk_index + 1][0]]["start"]) if chunk_index + 1 < len(chunks) else chunk_end
-        display_end = max(chunk_start + 0.10, display_end)
+        next_start = float(words[chunks[chunk_index + 1][0]]["start"]) if chunk_index + 1 < len(chunks) else chunk_end
+        display_end = max(chunk_start + 0.10, next_start)
         duration_ms = max(100, round((display_end - chunk_start) * 1000))
         transition_start = max(chunk_start, display_end - scroll_ms / 1000)
         transition_span = max(0.001, display_end - transition_start)
         move_start = max(0, round((transition_start - chunk_start) * 1000))
         move_end = duration_ms
-        clip = r"\clip(0,190,896,390)"
+        # Seven visible rows: shift the five-row window down by one row and
+        # extend the clip by one row at both its top and bottom.
+        center_y = 340
+        clip = r"\clip(0,190,896,490)"
 
-        for offset in (-2, -1, 1, 2, 3):
+        for offset in (-3, -2, -1, 1, 2, 3):
             neighbor_index = chunk_index + offset
             if not (0 <= neighbor_index < len(chunks)):
                 continue
-            y = 290 + offset * row_step
-            tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\fad(110,110)\blur0.25\fscx98\fscy98{clip}}}"
-            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(display_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index])}")
+            y = center_y + offset * row_step
+            # No per-cue fade: adjacent cues overlap slightly so a frame-boundary
+            # cannot expose the background between the outgoing and incoming rows.
+            side_end = display_end + (0.06 if chunk_index + 1 < len(chunks) else 0.0)
+            tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\blur0.25\fscx98\fscy98{clip}}}"
+            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index])}")
 
         for active_index in range(first, stop):
             word_start = float(words[active_index]["start"])
-            word_end = float(words[active_index + 1]["start"]) if active_index + 1 < stop else display_end
+            word_end = float(words[active_index + 1]["start"]) if active_index + 1 < stop else next_start
             word_end = max(word_start + 0.08, word_end)
             if word_end <= transition_start:
-                center_tag = r"{\an5\pos(448,290)\clip(0,190,896,390)}"
+                center_tag = rf"{{\an5\pos(448,{center_y}){clip}}}"
             else:
                 segment_start = max(word_start, transition_start)
                 progress_start = (segment_start - transition_start) / transition_span
                 progress_end = min(1.0, (word_end - transition_start) / transition_span)
-                y_start = round(290 - row_step * progress_start)
-                y_end = round(290 - row_step * progress_end)
+                y_start = round(center_y - row_step * progress_start)
+                y_end = round(center_y - row_step * progress_end)
                 t_start = max(0, round((segment_start - word_start) * 1000))
                 t_end = max(t_start + 1, round((word_end - word_start) * 1000))
-                center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end})\clip(0,190,896,390)}}"
+                center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
             rendered = []
             for index in range(first, stop):
                 token = ass_escape(str(words[index].get("word", "")).strip())
