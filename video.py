@@ -104,7 +104,7 @@ def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -
     return chunks
 
 
-def write_ass(words: list[dict], path: Path = ASS_FILE) -> None:
+def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None) -> None:
     """Render a five-row, tightly spaced lyric scroll using cached word timestamps."""
     header = """[Script Info]
 ScriptType: v4.00+
@@ -118,11 +118,13 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Side,Liberation Sans,38,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,24,24,0,1
 Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
+Style: Mask,Liberation Sans,40,&HFF000000,&H000000FF,&HFF000000,&H01808080,1,0,0,0,100,100,0,0,3,0,0,5,20,20,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     words = [dict(item) for item in words]
+    masked_indices = masked_indices or set()
     chunks = split_segments(words)
     for previous, current in zip(chunks, chunks[1:]):
         previous_end = float(words[previous[1] - 1]["end"])
@@ -130,9 +132,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if abs(previous_end - current_start) > 0.01:
             words[current[0]]["start"] = round(previous_end - 0.01, 3)
 
-    def chunk_text(bounds: tuple[int, int]) -> str:
+    def render_token(index: int, fallback_style: str) -> str:
+        token = ass_escape(str(words[index].get("word", "")).strip())
+        if index in masked_indices:
+            return r"{\rMask\bord0\blur0}" + token + rf"{{\r{fallback_style}}}"
+        return token
+
+    def chunk_text(bounds: tuple[int, int], fallback_style: str = "Side") -> str:
         first, stop = bounds
-        return " ".join(ass_escape(str(words[j].get("word", "")).strip()) for j in range(first, stop))
+        return " ".join(render_token(j, fallback_style) for j in range(first, stop))
 
     rows: list[str] = []
     scroll_ms = 360
@@ -161,7 +169,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # cannot expose the background between the outgoing and incoming rows.
             side_end = display_end + (0.06 if chunk_index + 1 < len(chunks) else 0.0)
             tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\blur0.25\fscx98\fscy98{clip}}}"
-            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index])}")
+            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index], 'Side')}")
 
         for active_index in range(first, stop):
             word_start = float(words[active_index]["start"])
@@ -180,8 +188,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
             rendered = []
             for index in range(first, stop):
-                token = ass_escape(str(words[index].get("word", "")).strip())
-                rendered.append((r"{\rActive}" + token + r"{\rNormal}") if index == active_index else token)
+                token = render_token(index, "Normal")
+                if index == active_index and index not in masked_indices:
+                    token = r"{\rActive}" + token + r"{\rNormal}"
+                rendered.append(token)
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{' '.join(rendered)}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
@@ -256,6 +266,7 @@ def make_video(
     output: Path,
     intro_audio: Path | None = INTRO_AUDIO,
     poster_path: Path | None = None,
+    vocabulary_refresh: bool = False,
 ) -> None:
     if not background.exists():
         raise FileNotFoundError(
@@ -286,7 +297,18 @@ def make_video(
     )
     audio_duration = float(duration_result.stdout.strip())
 
-    write_ass(words)
+    # Select vocabulary from the plain transcript, then mask those exact tokens
+    # in every subtitle row where they appear. The JSON cache avoids repeat calls.
+    from vocabulary import select_vocabulary, vocabulary_word_indices
+    metadata = json.loads((DATA / "metadata.json").read_text(encoding="utf-8")) if (DATA / "metadata.json").exists() else {}
+    vocab = select_vocabulary(words, str(metadata.get("word", "")), refresh=vocabulary_refresh)
+    masked_indices = vocabulary_word_indices(words, vocab)
+    if len(masked_indices) < 10:
+        raise RuntimeError(f"Only {len(masked_indices)} selected word occurrences could be mapped to subtitle timestamps.")
+    print("[Vocabulary] Frosted-glass masking:")
+    for item in vocab:
+        print(f"  {item['lemma']} | {item['text']} | {item['zh_meaning']}")
+    write_ass(words, masked_indices=masked_indices)
 
     # Keep the poster input finite. Once it reaches EOF, overlay passes through
     # the regular background; this avoids an endlessly looping overlay input.
@@ -345,12 +367,13 @@ def main():
     parser.add_argument("--background", type=Path, default=BACKGROUND)
     parser.add_argument("--audio", type=Path, default=AUDIO)
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--refresh-vocab", action="store_true", help="Force Gemini to select a fresh set of 10 words")
     args = parser.parse_args()
     result = whisper_transcribe(args.audio, args.model)
     print("[Transcript]", result["text"])
     for word in result["words"]:
         print(f'{word["start"]:7.3f} --> {word["end"]:7.3f}  {word["word"]}')
-    make_video(result["words"], args.background, args.audio, args.output)
+    make_video(result["words"], args.background, args.audio, args.output, vocabulary_refresh=args.refresh_vocab)
 
 
 if __name__ == "__main__":

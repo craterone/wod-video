@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 
 
-def run(model: str = "medium") -> Path:
+def run(model: str = "medium", refresh_vocab: bool = False) -> Path:
     print("\n========== WOD VIDEO PIPELINE ==========")
     print("[1/4] Crawl Merriam-Webster Word of the Day")
     html_path = Path(download_html())
@@ -31,7 +31,7 @@ def run(model: str = "medium") -> Path:
         raise RuntimeError("Whisper returned no word-level timestamps; refusing to render an empty video.")
 
     output = DATA / "wod_video.mp4"
-    make_video(result["words"], DATA / "input.png", audio_path, output)
+    make_video(result["words"], DATA / "input.png", audio_path, output, vocabulary_refresh=refresh_vocab)
 
     print("\n========== PIPELINE COMPLETE ==========")
     print(f"Word:   {metadata['word']}")
@@ -46,8 +46,9 @@ def main() -> None:
         description="Crawl Merriam-Webster WOTD, download audio, transcribe with Whisper, and generate a video."
     )
     parser.add_argument("--model", default="medium", choices=["tiny", "base", "small", "medium", "large"])
+    parser.add_argument("--refresh-vocab", action="store_true", help="Force Gemini to select a fresh set of 10 words")
     args = parser.parse_args()
-    run(args.model)
+    run(args.model, refresh_vocab=args.refresh_vocab)
 
 
 if __name__ == "__main__":
