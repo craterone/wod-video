@@ -105,8 +105,7 @@ def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -
 
 
 def write_ass(words: list[dict], path: Path = ASS_FILE) -> None:
-    # Three-row karaoke layout: previous segment above, active segment centered,
-    # and next segment below. Side rows slide toward the center and fade subtly.
+    """Render a five-row, tightly spaced lyric scroll using cached word timestamps."""
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 896
@@ -116,16 +115,13 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Side,URW Gothic,38,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,0,0,0,0,100,100,0,0,1,1.5,0,5,28,28,0,1
-Style: Normal,URW Gothic,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,0,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
-Style: Active,URW Gothic,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,0,0,0,0,100,100,0,0,1,2,0,5,24,24,0,1
+Style: Side,Liberation Sans,38,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,24,24,0,1
+Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
+Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    # Copy timestamps before applying sentence-boundary alignment. If adjacent
-    # sentences have a gap or overlap larger than 10 ms, pull the next sentence
-    # forward so its first word starts 10 ms before the previous sentence ends.
     words = [dict(item) for item in words]
     chunks = split_segments(words)
     for previous, current in zip(chunks, chunks[1:]):
@@ -134,53 +130,53 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if abs(previous_end - current_start) > 0.01:
             words[current[0]]["start"] = round(previous_end - 0.01, 3)
 
-    rows: list[str] = []
-
-    def chunk_text(first: int, stop: int) -> str:
+    def chunk_text(bounds: tuple[int, int]) -> str:
+        first, stop = bounds
         return " ".join(ass_escape(str(words[j].get("word", "")).strip()) for j in range(first, stop))
 
+    rows: list[str] = []
+    scroll_ms = 360
+    row_step = 50
     for chunk_index, (first, stop) in enumerate(chunks):
         chunk_start = float(words[first]["start"])
         chunk_end = float(words[stop - 1]["end"])
-        start_ts, end_ts = ass_time(chunk_start), ass_time(max(chunk_start + 0.1, chunk_end))
+        display_end = float(words[chunks[chunk_index + 1][0]]["start"]) if chunk_index + 1 < len(chunks) else chunk_end
+        display_end = max(chunk_start + 0.10, display_end)
+        duration_ms = max(100, round((display_end - chunk_start) * 1000))
+        transition_start = max(chunk_start, display_end - scroll_ms / 1000)
+        transition_span = max(0.001, display_end - transition_start)
+        move_start = max(0, round((transition_start - chunk_start) * 1000))
+        move_end = duration_ms
+        clip = r"\clip(0,190,896,390)"
 
-        if chunk_index > 0:
-            upper = chunk_text(*chunks[chunk_index - 1])
-            text = r"{\an5\move(448,175,448,190,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + upper
-            rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
-        if chunk_index + 1 < len(chunks):
-            next_first, next_stop = chunks[chunk_index + 1]
-            lower = chunk_text(next_first, next_stop)
-            text = r"{\an5\move(448,405,448,390,0,220)\fad(140,100)\blur0.5\fscx96\fscy96}" + lower
-            rows.append(f"Dialogue: 0,{start_ts},{end_ts},Side,,0,0,0,,{text}")
-
-            # During the silent gap, keep both neighboring sentences visible:
-            # the sentence that just finished above and the upcoming sentence below.
-            pause_start = chunk_end
-            pause_end = float(words[next_first]["start"])
-            if pause_end - pause_start >= 0.06:
-                current = chunk_text(first, stop)
-                upper_pause = r"{\an5\pos(448,190)\fad(0,120)\blur0.5\fscx96\fscy96}" + current
-                lower_pause = r"{\an5\pos(448,390)\fad(0,120)\blur0.5\fscx96\fscy96}" + lower
-                rows.append(
-                    f"Dialogue: 0,{ass_time(pause_start)},{ass_time(pause_end)},Side,,0,0,0,,{upper_pause}"
-                )
-                rows.append(
-                    f"Dialogue: 0,{ass_time(pause_start)},{ass_time(pause_end)},Side,,0,0,0,,{lower_pause}"
-                )
+        for offset in (-2, -1, 1, 2, 3):
+            neighbor_index = chunk_index + offset
+            if not (0 <= neighbor_index < len(chunks)):
+                continue
+            y = 290 + offset * row_step
+            tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\fad(110,110)\blur0.25\fscx98\fscy98{clip}}}"
+            rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(display_end)},Side,,0,0,0,,{tag}{chunk_text(chunks[neighbor_index])}")
 
         for active_index in range(first, stop):
             word_start = float(words[active_index]["start"])
-            next_start = float(words[active_index + 1]["start"]) if active_index + 1 < stop else chunk_end
-            word_end = max(word_start + 0.08, next_start)
+            word_end = float(words[active_index + 1]["start"]) if active_index + 1 < stop else display_end
+            word_end = max(word_start + 0.08, word_end)
+            if word_end <= transition_start:
+                center_tag = r"{\an5\pos(448,290)\clip(0,190,896,390)}"
+            else:
+                segment_start = max(word_start, transition_start)
+                progress_start = (segment_start - transition_start) / transition_span
+                progress_end = min(1.0, (word_end - transition_start) / transition_span)
+                y_start = round(290 - row_step * progress_start)
+                y_end = round(290 - row_step * progress_end)
+                t_start = max(0, round((segment_start - word_start) * 1000))
+                t_end = max(t_start + 1, round((word_end - word_start) * 1000))
+                center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end})\clip(0,190,896,390)}}"
             rendered = []
             for index in range(first, stop):
                 token = ass_escape(str(words[index].get("word", "")).strip())
                 rendered.append((r"{\rActive}" + token + r"{\rNormal}") if index == active_index else token)
-            # Keep the center row on a higher layer and start it on the exact
-            # word timestamp, synchronized with both side rows.
-            text = r"{\an5\pos(448,290)}" + " ".join(rendered)
-            rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{text}")
+            rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{' '.join(rendered)}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
