@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import subprocess
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -14,6 +17,8 @@ WORDS_JSON = DATA / "words.json"
 ASS_FILE = DATA / "captions.ass"
 OUTPUT = DATA / "wod_video.mp4"
 INTRO_AUDIO = DATA / "1.mp3"
+WORD_CARD = DATA / "word_card.png"
+WOD_SOURCE_DIR = Path("/workspace/wod")
 
 
 def ass_time(seconds: float) -> str:
@@ -180,12 +185,75 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 
+def generate_word_poster(output_path: Path = WORD_CARD) -> Path:
+    """Generate the opening poster with /workspace/wod's word-card logic."""
+    generator_path = WOD_SOURCE_DIR / "word-day.py"
+    background_path = WOD_SOURCE_DIR / "input.png"
+    metadata_path = DATA / "metadata.json"
+
+    if not generator_path.exists():
+        raise FileNotFoundError(f"WOD poster generator not found: {generator_path}")
+    if not background_path.exists():
+        raise FileNotFoundError(f"WOD poster background not found: {background_path}")
+    if not metadata_path.exists():
+        raise FileNotFoundError(f"Word metadata not found: {metadata_path}")
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    target_word = str(metadata.get("word", "")).strip()
+
+    # Match the reference pipeline: parse the original lowercase headword from
+    # the cached Merriam-Webster page before looking up its dictionary meaning.
+    html_path = DATA / "word_of_the_day.html"
+    if html_path.exists():
+        source_dir_for_parser = str(WOD_SOURCE_DIR)
+        if source_dir_for_parser not in sys.path:
+            sys.path.insert(0, source_dir_for_parser)
+        from get_content import parse_html_content
+        parsed = parse_html_content(html_path.read_text(encoding="utf-8"))
+        target_word = str(parsed.get("word", "")).strip() or target_word
+
+    if not target_word:
+        raise RuntimeError("Cannot generate WOD poster: metadata has no word.")
+
+    source_dir = str(WOD_SOURCE_DIR)
+    if source_dir not in sys.path:
+        sys.path.insert(0, source_dir)
+
+    spec = importlib.util.spec_from_file_location("wod_word_day_module", generator_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load WOD poster generator: {generator_path}")
+    module = importlib.util.module_from_spec(spec)
+
+    previous_cwd = Path.cwd()
+    try:
+        # The reference generator resolves fonts from ./fonts.
+        os.chdir(WOD_SOURCE_DIR)
+        spec.loader.exec_module(module)
+        result = module.generate_word_card(
+            target_word=target_word,
+            output_path=str(output_path),
+            bg_image_path=str(background_path),
+        )
+    finally:
+        os.chdir(previous_cwd)
+
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"WOD poster generation failed: {output_path}")
+
+    print(
+        f"[Poster] word={result.get('word', target_word)}, "
+        f"meaning={result.get('meaning', '')}, output={output_path}"
+    )
+    return output_path
+
+
 def make_video(
     words: list[dict],
     background: Path,
     audio: Path,
     output: Path,
     intro_audio: Path | None = INTRO_AUDIO,
+    poster_path: Path | None = None,
 ) -> None:
     if not background.exists():
         raise FileNotFoundError(
@@ -198,33 +266,72 @@ def make_video(
     if intro_audio is not None and not intro_audio.exists():
         raise FileNotFoundError(f"Intro audio missing: {intro_audio}")
 
+    # The first subtitle (center and upcoming side row) starts at the first
+    # word timestamp. Show the generated word card until that exact moment.
+    valid_starts = [float(item["start"]) for item in words if item.get("start") is not None]
+    if not valid_starts:
+        raise RuntimeError("No valid word start timestamps; cannot determine poster duration.")
+    poster_duration = max(0.0, min(valid_starts))
+    if poster_path is None and poster_duration > 0:
+        poster_path = generate_word_poster()
+    if poster_path is not None and not poster_path.exists():
+        raise FileNotFoundError(f"WOD poster missing: {poster_path}")
+    show_poster = poster_path is not None and poster_duration > 0
+
+    duration_result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio)],
+        check=True, capture_output=True, text=True,
+    )
+    audio_duration = float(duration_result.stdout.strip())
+
     write_ass(words)
-    # Lower the WOD narration to 20% from 1s through 4s, then mix the cue
-    # audio starting at 1s. Keep the WOD track as the output duration master.
-    cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", str(background),
-        "-i", str(audio),
-    ]
-    if intro_audio is not None:
+
+    # Keep the poster input finite. Once it reaches EOF, overlay passes through
+    # the regular background; this avoids an endlessly looping overlay input.
+    cmd = ["ffmpeg", "-y"]
+    if show_poster:
         cmd.extend([
-            "-i", str(intro_audio),
-            "-filter_complex",
-            "[1:a]volume=0.2:enable='between(t,0,4)'[wod];"
-            "[2:a]adelay=1000|1000[cue];"
-            "[wod][cue]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.95:level=false[aout]",
-            "-map", "0:v:0", "-map", "[aout]",
+            "-loop", "1", "-framerate", "30", "-t", f"{poster_duration:.3f}",
+            "-i", str(poster_path),
+        ])
+    cmd.extend(["-loop", "1", "-framerate", "30", "-i", str(background)])
+
+    background_index = 1 if show_poster else 0
+    wod_audio_index = background_index + 1
+    cmd.extend(["-i", str(audio)])
+    intro_index = wod_audio_index + 1
+    if intro_audio is not None:
+        cmd.extend(["-i", str(intro_audio)])
+
+    filter_parts: list[str] = []
+    # WOD narration stays at 20% from 0–4s; cue audio starts at 1s.
+    if intro_audio is not None:
+        filter_parts.extend([
+            f"[{wod_audio_index}:a]volume=0.2:enable='between(t,0,4)'[wod]",
+            f"[{intro_index}:a]adelay=1000|1000[cue]",
+            "[wod][cue]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=false[aout]",
         ])
     else:
-        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+        filter_parts.append(f"[{wod_audio_index}:a]anull[aout]")
+
+    if show_poster:
+        filter_parts.append(
+            f"[{background_index}:v][0:v]overlay=0:0:eof_action=pass:repeatlast=0[with_poster]"
+            f";[with_poster]ass={ASS_FILE}[vout]"
+        )
+    else:
+        filter_parts.append(f"[{background_index}:v]ass={ASS_FILE}[vout]")
 
     cmd.extend([
-        "-vf", f"ass={ASS_FILE}",
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         "-tune", "stillimage", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
-        str(output),
+        "-t", f"{audio_duration:.3f}", str(output),
     ])
+    print(f"[Poster] visible for {poster_duration:.3f}s before the first subtitle")
+    print(f"[Output] capped at WOD audio duration {audio_duration:.3f}s")
     print("[FFmpeg] " + " ".join(cmd))
     subprocess.run(cmd, check=True)
     print(f"[Done] {output} ({output.stat().st_size:,} bytes)")

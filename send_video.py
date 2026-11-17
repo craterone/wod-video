@@ -33,10 +33,27 @@ def send_video(video_path: str | Path, webhook_url: str | None = None) -> dict:
     webhook_url = webhook_url or os.environ.get("WECOM_WEBHOOK_URL", "")
     if not webhook_url:
         raise ValueError("请设置环境变量 WECOM_WEBHOOK_URL")
+    # Accept either the complete WeCom webhook URL or the bot key alone.
+    # Box secrets are often stored as just the key; build the canonical URL
+    # in that case without ever logging the secret.
     parsed = urlparse(webhook_url)
-    key = parse_qs(parsed.query).get("key", [None])[0]
-    if parsed.hostname != "qyapi.weixin.qq.com" or not key:
-        raise ValueError("WECOM_WEBHOOK_URL 格式不正确，必须包含有效的 key 参数")
+    if parsed.scheme or parsed.netloc:
+        key = parse_qs(parsed.query).get("key", [None])[0]
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "qyapi.weixin.qq.com"
+            or parsed.path.rstrip("/") != "/cgi-bin/webhook/send"
+            or not key
+        ):
+            raise ValueError(
+                "WECOM_WEBHOOK_URL 必须是完整的企业微信 webhook URL，或单独的机器人 key"
+            )
+        webhook_url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key
+    else:
+        key = webhook_url.strip()
+        if not key or any(char in key for char in "/?&#=<>\\r\\n"):
+            raise ValueError("WECOM_WEBHOOK_URL 中的机器人 key 格式不正确")
+        webhook_url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key
 
     filename = path.name
     print(f"[1/2] 正在上传视频: {filename} ({file_size:,} bytes)")
