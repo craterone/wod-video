@@ -104,7 +104,7 @@ def split_segments(words: list[dict], max_words: int = 8, max_chars: int = 48) -
     return chunks
 
 
-def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None, underline_indices: set[int] | None = None, meanings: dict[int, str] | None = None) -> None:
+def write_ass(words: list[dict], path: Path = ASS_FILE, masked_indices: set[int] | None = None, underline_indices: set[int] | None = None, meanings: dict[int, str] | None = None, progress_phase: str | None = None, progress_total_duration: float | None = None, progress_offset: float = 0.0, progress_boundary: float | None = None) -> None:
     """Render lyric-scroll captions while omitting selected vocabulary words."""
     header = """[Script Info]
 ScriptType: v4.00+
@@ -121,6 +121,12 @@ Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0
 Style: Mask,Liberation Sans,40,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,20,20,0,1
 Style: MaskSide,Liberation Sans,38,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,24,24,0,1
 Style: Meaning,Noto Sans CJK SC,42,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,20,20,0,1
+Style: ProgressBg,Liberation Sans,30,&H66000000,&H000000FF,&H00000000,&H66000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: ProgressActive,Noto Sans CJK SC,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: ProgressInactive,Noto Sans CJK SC,30,&H99FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: ProgressPlayed,Liberation Sans,18,&H003A3A3A,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: ProgressDivider,Liberation Sans,18,&H0000E5FF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: ProgressTime,Liberation Sans,18,&H00FFFFFF,&H000000FF,&H80000000,&H00000000,1,0,0,0,100,100,0,0,1,0.8,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -265,6 +271,42 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         meaning_tag = rf"{{\an5\pos(448,{y})}}"
         rows.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Meaning,,0,0,0,,{meaning_tag}{item['meaning']}")
 
+    # Bottom stage guide. Stage 1's poster is a separate opening segment,
+    # so this overlay begins with its first spoken word, never on the cover.
+    if progress_phase in {"mask", "meaning"} and words:
+        guide_start = max(0.0, min(float(w["start"]) for w in words))
+        guide_end = max(float(w["end"]) for w in words)
+        if guide_end > guide_start:
+            # Compact 40px-high guide (half the previous height).
+            rows.append(f"Dialogue: 3,{ass_time(guide_start)},{ass_time(guide_end)},ProgressBg,,0,0,0,," + r"{\an7\pos(0,1160)\p1\bord0}m 0 0 l 896 0 896 40 0 40{\p0}")
+            rows.append(f"Dialogue: 4,{ass_time(guide_start)},{ass_time(guide_end)},ProgressBg,,0,0,0,," + r"{\an5\pos(448,1180)\p1\bord0}m 447 8 l 449 8 449 32 447 32{\p0}")
+            left_style = "ProgressActive" if progress_phase == "mask" else "ProgressInactive"
+            right_style = "ProgressActive" if progress_phase == "meaning" else "ProgressInactive"
+            rows.append(f"Dialogue: 9,{ass_time(guide_start)},{ass_time(guide_end)},{left_style},,0,0,0,," + r"{\an5\pos(224,1180)}难词挖空")
+            rows.append(f"Dialogue: 9,{ass_time(guide_start)},{ass_time(guide_end)},{right_style},,0,0,0,," + r"{\an5\pos(672,1180)}难词注解")
+
+            # Shared overall progress across the two learning passes.
+            track_y = 1158
+            total = max(float(progress_total_duration or (progress_offset + guide_end)), 0.001)
+            boundary = float(progress_boundary if progress_boundary is not None else progress_offset)
+            divider_x = max(1, min(895, round(896 * boundary / total)))
+            # Pale full-length track, a time-labelled divider, and a grey
+            # played section that continues seamlessly into the replay.
+            rows.append(f"Dialogue: 6,{ass_time(guide_start)},{ass_time(guide_end)},ProgressInactive,,0,0,0,," + rf"{{\an7\pos(0,{track_y})\p1\bord0}}m 0 0 l 896 0 896 42 0 42{{\p0}}")
+            rows.append(f"Dialogue: 8,{ass_time(guide_start)},{ass_time(guide_end)},ProgressDivider,,0,0,0,," + rf"{{\an7\pos({divider_x - 3},1156)\p1\bord0}}m 0 0 l 6 0 6 46 0 46{{\p0}}")
+            boundary_rounded = int(round(boundary))
+            boundary_minutes = boundary_rounded // 60
+            boundary_seconds = boundary_rounded % 60
+            rows.append(f"Dialogue: 8,{ass_time(guide_start)},{ass_time(guide_end)},ProgressTime,,0,0,0,," + rf"{{\an5\pos({divider_x},1150)}}{boundary_minutes:02d}:{boundary_seconds:02d}")
+            duration = guide_end - guide_start
+            elapsed = 0.0
+            while elapsed < duration:
+                next_elapsed = min(duration, elapsed + 1.0)
+                global_elapsed = min(total, max(0.0, progress_offset + guide_start + elapsed))
+                width = max(1, round(896 * global_elapsed / total))
+                rows.append(f"Dialogue: 7,{ass_time(guide_start + elapsed)},{ass_time(guide_start + next_elapsed)},ProgressPlayed,,0,0,0,," + rf"{{\an7\pos(0,{track_y})\p1\bord0}}m 0 0 l {width} 0 {width} 42 0 42{{\p0}}")
+                elapsed = next_elapsed
+
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 def generate_word_poster(output_path: Path = WORD_CARD) -> Path:
@@ -337,6 +379,10 @@ def make_video(
     intro_audio: Path | None = INTRO_AUDIO,
     poster_path: Path | None = None,
     vocabulary_refresh: bool = False,
+    progress_phase: str | None = None,
+    progress_total_duration: float | None = None,
+    progress_offset: float = 0.0,
+    progress_boundary: float | None = None,
 ) -> None:
     if not background.exists():
         raise FileNotFoundError(
@@ -378,7 +424,7 @@ def make_video(
     print("[Vocabulary] Omitting selected words from captions:")
     for item in vocab:
         print(f"  {item['lemma']} | {item['text']} | {item['zh_meaning']}")
-    write_ass(words, masked_indices=masked_indices)
+    write_ass(words, masked_indices=masked_indices, progress_phase=progress_phase, progress_total_duration=progress_total_duration, progress_offset=progress_offset, progress_boundary=progress_boundary)
 
     # Keep the poster input finite. Once it reaches EOF, overlay passes through
     # the regular background; this avoids an endlessly looping overlay input.

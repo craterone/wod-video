@@ -24,7 +24,9 @@ seg1=D/'stage1.mp4'
 first_pass_end=max(float(w['end']) for w in words)
 first_pass_audio=D/'audio_first_pass_trimmed.m4a'
 subprocess.run(['ffmpeg','-y','-i',str(audio),'-t',f'{first_pass_end:.3f}','-vn','-c:a','aac','-b:a','192k',str(first_pass_audio)],check=True)
-make_video(words,cover,first_pass_audio,seg1,intro_audio=intro,poster_path=D/'word_card.png')
+replay_first=min(float(w["start"]) for w in words); replay_last=max(float(w["end"]) for w in words)
+replay_duration=replay_last-replay_first; total_progress_duration=first_pass_end+replay_duration
+make_video(words,cover,first_pass_audio,seg1,intro_audio=intro,poster_path=D/'word_card.png',progress_phase="mask",progress_total_duration=total_progress_duration,progress_boundary=first_pass_end)
 # Stage 2: reuse the exact same generated Word of the Day card shown at Stage 1 opening.
 print('[Stage 2] 2.m4a interlude on the same Word of the Day poster')
 seg2=D/'stage2.mp4'
@@ -40,7 +42,7 @@ replay_words=[]
 for w in words:
     nw=dict(w); nw['start']=round(float(w['start'])-first,3); nw['end']=round(float(w['end'])-first,3); replay_words.append(nw)
 ass2=D/'captions_replay.ass'
-write_ass(replay_words,path=ass2,underline_indices=indices,meanings=meanings)
+write_ass(replay_words,path=ass2,underline_indices=indices,meanings=meanings,progress_phase="meaning",progress_total_duration=total_progress_duration,progress_offset=first_pass_end,progress_boundary=first_pass_end)
 seg3=D/'stage3.mp4'
 subprocess.run(['ffmpeg','-y','-loop','1','-framerate','30','-i',str(cover),'-i',str(trimmed),'-filter_complex',f'[0:v]scale=896:1200:force_original_aspect_ratio=decrease,pad=896:1200:(ow-iw)/2:(oh-ih)/2,setsar=1,ass={ass2}[v]','-map','[v]','-map','1:a','-t',f'{last-first:.3f}','-r','30','-c:v','libx264','-preset','medium','-crf','20','-tune','stillimage','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-shortest','-movflags','+faststart',str(seg3)],check=True)
 # Join the three self-contained segments without re-encoding.
