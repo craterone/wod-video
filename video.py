@@ -223,25 +223,47 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 center_tag = rf"{{\an5\move(448,{y_start},448,{y_end},{t_start},{t_end}){clip}}}"
             rows.append(f"Dialogue: 1,{ass_time(word_start)},{ass_time(word_end)},Normal,,0,0,0,,{center_tag}{chunk_text(chunk_bounds, 'Normal', active_index)}")
 
-    # Meaning cards use two fixed FIFO slots. Each card starts 1.0s before
-    # its word and remains 1.0s after it; when a third card arrives, it
-    # immediately replaces the oldest card (rather than waiting for a slot).
+    # Meaning cards use two fixed slots. Each card starts 0.2s before its
+    # word and remains 0.2s after it. Always fill slot 1 first when available;
+    # use slot 2 only while slot 1 is occupied. If both are occupied, the
+    # oldest active card is replaced (FIFO).
     meaning_items = []
     for word_index, value in sorted(meanings.items(), key=lambda item: float(words[item[0]]["start"])):
         if not (0 <= word_index < len(words)):
             continue
-        start = max(0.0, float(words[word_index]["start"]) - 1.0)
-        end = float(words[word_index]["end"]) + 1.0
-        meaning_items.append((start, end, ass_escape(value)))
+        start = max(0.0, float(words[word_index]["start"]) - 0.2)
+        end = float(words[word_index]["end"]) + 0.2
+        meaning_items.append({"start": start, "end": end, "meaning": ass_escape(value)})
 
-    for i, (start, natural_end, meaning) in enumerate(meaning_items):
-        # The item two arrivals later takes this item's slot.
-        end = min(natural_end, meaning_items[i + 2][0]) if i + 2 < len(meaning_items) else natural_end
+    active_slots = [None, None]
+    for sequence, item in enumerate(meaning_items):
+        start = item["start"]
+        # Release cards whose display interval has already ended.
+        for slot, active in enumerate(active_slots):
+            if active is not None and active["end"] <= start:
+                active_slots[slot] = None
+
+        # Prefer the first (upper) position whenever it is vacant.
+        if active_slots[0] is None:
+            slot = 0
+        elif active_slots[1] is None:
+            slot = 1
+        else:
+            # Both positions are occupied: replace the oldest active card.
+            slot = min(range(2), key=lambda n: active_slots[n]["sequence"])
+            active_slots[slot]["end"] = start
+
+        item["slot"] = slot
+        item["sequence"] = sequence
+        active_slots[slot] = item
+
+    for item in meaning_items:
+        start, end = item["start"], item["end"]
         if end <= start:
             continue
-        y = 555 if i % 2 == 0 else 625
+        y = 555 if item["slot"] == 0 else 625
         meaning_tag = rf"{{\an5\pos(448,{y})}}"
-        rows.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Meaning,,0,0,0,,{meaning_tag}{meaning}")
+        rows.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Meaning,,0,0,0,,{meaning_tag}{item['meaning']}")
 
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
