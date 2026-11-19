@@ -35,7 +35,7 @@ def download_html(url: str = DEFAULT_URL, output_path: Path = HTML_FILE) -> str:
     print(f"Saved HTML: {output_path}")
     return str(output_path)
 
-def extract_word_and_audio(html_path: Path = HTML_FILE) -> dict:
+def extract_word_and_audio(html_path: Path = HTML_FILE, page_url: str = DEFAULT_URL) -> dict:
     """Extract today's headword and pronunciation audio URL from the downloaded HTML."""
     soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "lxml")
     title = soup.select_one("meta[property=\"og:title\"]")
@@ -60,7 +60,7 @@ def extract_word_and_audio(html_path: Path = HTML_FILE) -> dict:
             api_url,
             headers={
                 "Accept": "application/json",
-                "Referer": DEFAULT_URL,
+                "Referer": page_url,
                 "Origin": "https://www.merriam-webster.com",
             },
             timeout=45,
@@ -92,7 +92,7 @@ def extract_word_and_audio(html_path: Path = HTML_FILE) -> dict:
         "audio_url": audio_url,
         "episode_id": episode_id,
         "episode_api_url": api_url,
-        "page_url": DEFAULT_URL,
+        "page_url": page_url,
     }
     (DATA / "metadata.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Headword: {word or '(not found)'}")

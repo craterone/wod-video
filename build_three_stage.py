@@ -1,7 +1,7 @@
 from pathlib import Path
 import json, subprocess, argparse
-from video import make_video, write_ass, ass_time
-from vocabulary import select_vocabulary, vocabulary_word_indices
+from video import make_video, write_ass, ass_time, generate_word_poster
+from vocabulary import select_vocabulary, add_dictionary_meanings, vocabulary_word_indices
 
 ROOT=Path(__file__).resolve().parent; D=ROOT/'data'
 parser=argparse.ArgumentParser(); parser.add_argument('--refresh-vocab',action='store_true'); args=parser.parse_args()
@@ -12,10 +12,16 @@ intro=D/'1.m4a'; interlude=D/'2.m4a'
 for f in (audio,cover,intro,interlude):
     if not f.exists(): raise FileNotFoundError(f)
 # Stable set of ten selected words and their Chinese meanings.
+print('[Stage 0] AI selects ten vocabulary words; query Youdao meanings (fallback to AI meanings)')
 vocab=select_vocabulary(words, str(metadata.get('word','')), refresh=args.refresh_vocab)
+print('AI selected words and initial meanings:')
+for item in vocab: print(f"  {item['text']} — {item['zh_meaning']}")
+vocab=add_dictionary_meanings(vocab)
+print('[Stage 0.5] Generate word card after vocabulary selection')
+generate_word_poster((D/'word_card.png').resolve())
 indices=vocabulary_word_indices(words,vocab)
 if len(indices)<10: raise RuntimeError(f'Only {len(indices)} selected word occurrences mapped')
-meaning_by_token={x['text'].casefold():x['zh_meaning'] for x in vocab}
+meaning_by_token={x['text'].casefold():x.get('display_meaning') or x['zh_meaning'] for x in vocab}
 meanings={i:meaning_by_token[str(w['word']).strip().strip('.,!?;:()[]{}\"\'“”‘’').casefold()] for i,w in enumerate(words) if str(w['word']).strip().strip('.,!?;:()[]{}\"\'“”‘’').casefold() in meaning_by_token}
 print('[Stage 1] WOD pass trimmed at the final subtitle timestamp; 1.m4a cue; selected words masked')
 seg1=D/'stage1.mp4'
@@ -51,6 +57,6 @@ concat.write_text("file 'stage1.mp4'\nfile 'stage2.mp4'\nfile 'stage3.mp4'\n",en
 out=D/'wod_video.mp4'
 subprocess.run(['ffmpeg','-y','-f','concat','-safe','0','-i',str(concat),'-c','copy','-movflags','+faststart',str(out)],check=True)
 print('\nSELECTED VOCABULARY')
-for x in vocab: print(f"{x['text']} — {x['zh_meaning']}")
+for x in vocab: print(f"{x['text']} — {x.get('display_meaning') or x['zh_meaning']} [{x.get('meaning_source','AI fallback')}]")
 print(f'FIRST_PASS_END={first_pass_end:.3f}s; FIRST_PASS={seg1.stat().st_size} bytes; INTERLUDE={dur:.3f}s; REPLAY_TRIM={first:.3f}-{last:.3f}s')
 print(f'OUTPUT={out} SIZE={out.stat().st_size}')

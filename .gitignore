@@ -8,3 +8,6 @@ __pycache__/
 data/*
 !data/input.png
 !data/1.mp3
+
+.cron_env
+logs/
