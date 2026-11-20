@@ -2,4 +2,4 @@ curl_cffi>=0.13
 beautifulsoup4>=4.12
 lxml>=5
 openai-whisper>=20250625
-requests>=2.31
+requests[socks]>=2.31
