@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd /workspace/wod-video
+
+log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"; }
+
+# Prevent overlapping daily and manual cron-triggered runs.
+exec 9>/tmp/wod-video-cron.lock
+if ! flock -n 9; then
+  log 'Another WOD job is running; skip this invocation.'
+  exit 0
+fi
+
+# Cron starts with a minimal environment. Load the project env explicitly.
+if [[ -f .cron_env ]]; then
+  source ./.cron_env
+else
+  log 'ERROR: .cron_env missing.'
+  exit 1
+fi
+set +a
+
+# Cron does not inherit the interactive proxy environment. Set the known local proxies.
+export HTTP_PROXY=http://127.0.0.1:3128 HTTPS_PROXY=http://127.0.0.1:3128
+export ALL_PROXY=socks5h://127.0.0.1:1080
+export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY"
+# Ensure proxy TLS interception CA is available in cron’s minimal environment.
+export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+export CURL_CA_BUNDLE="$REQUESTS_CA_BUNDLE" SSL_CERT_FILE="$REQUESTS_CA_BUNDLE"
+
+if [[ -z "${GROQ_API_KEY:-}" ]]; then
+  log 'ERROR: GROQ_API_KEY missing; aborting before video generation.'
+  exit 1
+fi
+
+# Validate key and network access before spending time on transcription/rendering.
+if ! .venv/bin/python - <<'PY'
+import os, requests, sys
+try:
+    response = requests.get(
+        "https://api.groq.com/openai/v1/models",
+        headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+        timeout=20,
+    )
+    print("Groq authenticated preflight HTTP", response.status_code)
+    sys.exit(0 if response.status_code == 200 else 1)
+except Exception as exc:
+    print("Groq preflight error:", type(exc).__name__, str(exc)[:200])
+    sys.exit(1)
+PY
+then
+  log 'ERROR: Groq preflight failed; aborting.'
+  exit 1
+fi
+
+if [[ "${1:-}" == '--preflight-only' ]]; then
+  log 'Preflight passed; test mode exiting without generating/sending.'
+  exit 0
+fi
+
+log 'Daily WOD job starting (fresh Groq vocabulary required).'
+.venv/bin/python -u generate_and_send.py --refresh-vocab
+log 'Daily WOD job completed successfully.'
