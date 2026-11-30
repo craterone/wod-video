@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument("--model", default="small",
                         choices=["tiny", "base", "small", "medium", "large"])
     parser.add_argument("--refresh-vocab", action="store_true",
-                        help="Force Gemini to select a fresh set of 10 words")
+                        help="Force Groq to select a fresh set of 10 words")
     args = parser.parse_args()
 
     video_path = run(

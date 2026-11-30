@@ -116,47 +116,6 @@ TRANSCRIPT:
     return validated
 
 
-def add_dictionary_meanings(entries: list[dict]) -> list[dict]:
-    """Query Youdao for each AI-selected word; fall back to the AI meaning."""
-    import html
-    import sys
-    from pathlib import Path
-
-    source_dir = Path('/workspace/wod')
-    if str(source_dir) not in sys.path:
-        sys.path.insert(0, str(source_dir))
-    try:
-        from youdao import explain
-    except Exception as exc:
-        print(f"[Youdao] Dictionary module unavailable: {exc}")
-        for item in entries:
-            item['display_meaning'] = item.get('zh_meaning', '')
-            item['meaning_source'] = 'AI fallback'
-        return entries
-
-    for item in entries:
-        fallback = str(item.get('zh_meaning', '')).strip()
-        queried = ''
-        try:
-            result = explain(str(item.get('lemma') or item.get('text') or '').strip())
-            explanations = result.get('explains', []) if isinstance(result, dict) else []
-            if explanations:
-                queried = str(explanations[0].get('meaning', '')).strip()
-                queried = html.unescape(re.sub(r'<[^>]+>', '', queried)).replace('&nbsp;', ' ').strip()
-                queried = re.sub(r'\s+', ' ', queried)
-        except Exception as exc:
-            print(f"[Youdao] {item.get('text')}: lookup failed ({exc}); use AI meaning")
-
-        if queried:
-            item['display_meaning'] = queried
-            item['meaning_source'] = 'Youdao'
-            print(f"[Youdao] {item.get('text')}: {queried}")
-        else:
-            item['display_meaning'] = fallback
-            item['meaning_source'] = 'AI fallback'
-            print(f"[Youdao] {item.get('text')}: no result; fallback AI meaning: {fallback}")
-    return entries
-
 def vocabulary_word_indices(words: list[dict], entries: list[dict]) -> set[int]:
     """Map selected surface forms to their exact transcript word indices."""
     selected = {str(item["text"]).casefold() for item in entries}

@@ -60,7 +60,7 @@ def run(model: str = "small", refresh_vocab: bool = False, wod_url: str = DEFAUL
     if not audio_path.exists() or audio_path.stat().st_size == 0:
         raise RuntimeError(f"Audio download failed or produced an empty file: {audio_path}")
 
-    print("\n[4/5] Transcribe audio; AI vocabulary selection and Youdao meanings will run before poster generation")
+    print("\n[4/5] Transcribe audio; AI vocabulary selection and AI Chinese meanings will run before poster generation")
     result = whisper_transcribe(audio_path, model)
     if not result.get("words"):
         raise RuntimeError("Whisper returned no word-level timestamps; refusing to render an empty video.")
@@ -97,7 +97,7 @@ def main() -> None:
     parser.add_argument("--wod-url", default=DEFAULT_WOD_URL,
                         help="Merriam-Webster WOTD page URL; output is named <word>_YYYY_MM_DD.mp4")
     parser.add_argument("--model", default="small", choices=["tiny", "base", "small", "medium", "large"])
-    parser.add_argument("--refresh-vocab", action="store_true", help="Force Gemini to select a fresh set of 10 words")
+    parser.add_argument("--refresh-vocab", action="store_true", help="Force Groq to select a fresh set of 10 words")
     args = parser.parse_args()
     run(args.model, refresh_vocab=args.refresh_vocab, wod_url=args.wod_url)
 

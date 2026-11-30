@@ -1,7 +1,7 @@
 from pathlib import Path
 import json, subprocess, argparse
-from video import make_video, write_ass, ass_time, generate_word_poster
-from vocabulary import select_vocabulary, add_dictionary_meanings, vocabulary_word_indices
+from video import make_video, write_ass, ass_time, generate_word_poster, generate_vocabulary_end_card
+from vocabulary import select_vocabulary, vocabulary_word_indices
 
 ROOT=Path(__file__).resolve().parent; D=ROOT/'data'
 parser=argparse.ArgumentParser(); parser.add_argument('--refresh-vocab',action='store_true'); args=parser.parse_args()
@@ -12,16 +12,15 @@ intro=D/'1.m4a'; interlude=D/'2.m4a'
 for f in (audio,cover,intro,interlude):
     if not f.exists(): raise FileNotFoundError(f)
 # Stable set of ten selected words and their Chinese meanings.
-print('[Stage 0] AI selects ten vocabulary words; query Youdao meanings (fallback to AI meanings)')
+print('[Stage 0] AI selects ten vocabulary words and supplies Chinese meanings')
 vocab=select_vocabulary(words, str(metadata.get('word','')), refresh=args.refresh_vocab)
 print('AI selected words and initial meanings:')
 for item in vocab: print(f"  {item['text']} — {item['zh_meaning']}")
-vocab=add_dictionary_meanings(vocab)
 print('[Stage 0.5] Generate word card after vocabulary selection')
 generate_word_poster((D/'word_card.png').resolve())
 indices=vocabulary_word_indices(words,vocab)
 if len(indices)<10: raise RuntimeError(f'Only {len(indices)} selected word occurrences mapped')
-meaning_by_token={x['text'].casefold():x.get('display_meaning') or x['zh_meaning'] for x in vocab}
+meaning_by_token={x['text'].casefold():x['zh_meaning'] for x in vocab}
 meanings={i:meaning_by_token[str(w['word']).strip().strip('.,!?;:()[]{}\"\'“”‘’').casefold()] for i,w in enumerate(words) if str(w['word']).strip().strip('.,!?;:()[]{}\"\'“”‘’').casefold() in meaning_by_token}
 print('[Stage 1] WOD pass trimmed at the final subtitle timestamp; 1.m4a cue; selected words masked')
 seg1=D/'stage1.mp4'
@@ -51,12 +50,18 @@ ass2=D/'captions_replay.ass'
 write_ass(replay_words,path=ass2,underline_indices=indices,meanings=meanings,progress_phase="meaning",progress_total_duration=total_progress_duration,progress_offset=first_pass_end,progress_boundary=first_pass_end)
 seg3=D/'stage3.mp4'
 subprocess.run(['ffmpeg','-y','-loop','1','-framerate','30','-i',str(cover),'-i',str(trimmed),'-filter_complex',f'[0:v]scale=896:1200:force_original_aspect_ratio=decrease,pad=896:1200:(ow-iw)/2:(oh-ih)/2,setsar=1,ass={ass2}[v]','-map','[v]','-map','1:a','-t',f'{last-first:.3f}','-r','30','-c:v','libx264','-preset','medium','-crf','20','-tune','stillimage','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-shortest','-movflags','+faststart',str(seg3)],check=True)
-# Join the three self-contained segments without re-encoding.
+# Stage 4: show all ten selected words with their AI Chinese meanings for 3 seconds.
+print('[Stage 4] Three-second bilingual vocabulary recap on data/bg.png')
+end_card=D/'vocabulary_end_card.png'
+generate_vocabulary_end_card(vocab, D/'bg.png', end_card)
+seg4=D/'stage4.mp4'
+subprocess.run(['ffmpeg','-y','-loop','1','-framerate','30','-i',str(end_card),'-t','3.000','-an','-vf','scale=896:1200:force_original_aspect_ratio=decrease,pad=896:1200:(ow-iw)/2:(oh-ih)/2,setsar=1','-r','30','-c:v','libx264','-preset','medium','-crf','20','-tune','stillimage','-pix_fmt','yuv420p','-movflags','+faststart',str(seg4)],check=True)
+# Join the four self-contained segments without re-encoding.
 concat=D/'concat_list.txt'
-concat.write_text("file 'stage1.mp4'\nfile 'stage2.mp4'\nfile 'stage3.mp4'\n",encoding='utf-8')
+concat.write_text("file 'stage1.mp4'\nfile 'stage2.mp4'\nfile 'stage3.mp4'\nfile 'stage4.mp4'\n",encoding='utf-8')
 out=D/'wod_video.mp4'
 subprocess.run(['ffmpeg','-y','-f','concat','-safe','0','-i',str(concat),'-c','copy','-movflags','+faststart',str(out)],check=True)
 print('\nSELECTED VOCABULARY')
-for x in vocab: print(f"{x['text']} — {x.get('display_meaning') or x['zh_meaning']} [{x.get('meaning_source','AI fallback')}]")
-print(f'FIRST_PASS_END={first_pass_end:.3f}s; FIRST_PASS={seg1.stat().st_size} bytes; INTERLUDE={dur:.3f}s; REPLAY_TRIM={first:.3f}-{last:.3f}s')
+for x in vocab: print(f"{x['text']} — {x['zh_meaning']} [{x.get('meaning_source','AI fallback')}]")
+print(f'FIRST_PASS_END={first_pass_end:.3f}s; FIRST_PASS={seg1.stat().st_size} bytes; INTERLUDE={dur:.3f}s; REPLAY_TRIM={first:.3f}-{last:.3f}s; VOCAB_RECAP=3.000s')
 print(f'OUTPUT={out} SIZE={out.stat().st_size}')

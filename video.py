@@ -283,7 +283,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             left_style = "ProgressActive" if progress_phase == "mask" else "ProgressInactive"
             right_style = "ProgressActive" if progress_phase == "meaning" else "ProgressInactive"
             rows.append(f"Dialogue: 9,{ass_time(guide_start)},{ass_time(guide_end)},{left_style},,0,0,0,," + r"{\an5\pos(224,1180)}难词挖空")
-            rows.append(f"Dialogue: 9,{ass_time(guide_start)},{ass_time(guide_end)},{right_style},,0,0,0,," + r"{\an5\pos(672,1180)}难词注解")
+            rows.append(f"Dialogue: 9,{ass_time(guide_start)},{ass_time(guide_end)},{right_style},,0,0,0,," + r"{\an5\pos(672,1180)}结尾处有难词总结")
 
             # Shared overall progress across the two learning passes.
             track_y = 1158
@@ -370,6 +370,87 @@ def generate_word_poster(output_path: Path = WORD_CARD) -> Path:
     )
     return output_path
 
+
+
+def generate_vocabulary_end_card(entries: list[dict], background_path: Path, output_path: Path) -> Path:
+    """Render a 10-word bilingual recap over data/bg.png, sized for 896x1200."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    if not background_path.exists():
+        raise FileNotFoundError(f"Vocabulary recap background not found: {background_path}")
+    if len(entries) != 10:
+        raise RuntimeError(f"Vocabulary recap requires exactly 10 words, got {len(entries)}")
+
+    base = Image.open(background_path).convert("RGBA").resize((896, 1200))
+    # A restrained dark wash keeps the supplied background visible while
+    # ensuring both English and Chinese text remain legible.
+    wash = Image.new("RGBA", base.size, (8, 15, 24, 105))
+    base = Image.alpha_composite(base, wash)
+    draw = ImageDraw.Draw(base, "RGBA")
+    en_font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    zh_font_path = "/workspace/wod/fonts/NotoSansCJK-Regular.ttc"
+    if not Path(zh_font_path).exists():
+        raise FileNotFoundError(f"Cover Chinese font not found: {zh_font_path}")
+    title_font = ImageFont.truetype(en_font_path, 38)
+    word_font = ImageFont.truetype(en_font_path, 27)
+    meaning_font = ImageFont.truetype(zh_font_path, 26)
+    small_font = ImageFont.truetype(en_font_path, 18)
+
+    title = "TODAY'S VOCABULARY"
+    draw.text((448, 52), title, font=title_font, fill=(255, 255, 255, 255), anchor="mt",
+              stroke_width=1, stroke_fill=(0, 0, 0, 120))
+    draw.rounded_rectangle((390, 111, 506, 116), radius=3, fill=(255, 190, 215, 245))
+
+    def wrap_pixels(text: str, font, max_width: int) -> list[str]:
+        lines: list[str] = []
+        for paragraph in str(text or "").splitlines() or [""]:
+            current = ""
+            # Keep Chinese continuous text wrap-safe at character boundaries;
+            # English words are kept intact where possible.
+            chunks = paragraph.split(" ") if " " in paragraph else list(paragraph)
+            for chunk in chunks:
+                candidate = chunk if not current else (current + (" " if " " in paragraph else "") + chunk)
+                if current and draw.textbbox((0, 0), candidate, font=font)[2] > max_width:
+                    lines.append(current)
+                    current = chunk
+                else:
+                    current = candidate
+            if current:
+                lines.append(current)
+        return lines or [""]
+
+    margin_x, gap_x = 38, 18
+    col_w = (896 - margin_x * 2 - gap_x) // 2
+    top, gap_y, card_h = 150, 14, 193
+    for i, item in enumerate(entries):
+        col, row = i % 2, i // 2
+        x = margin_x + col * (col_w + gap_x)
+        y = top + row * (card_h + gap_y)
+        draw.rounded_rectangle((x, y, x + col_w, y + card_h), radius=18,
+                               fill=(10, 18, 29, 178), outline=(255, 255, 255, 92), width=2)
+        number = f"{i + 1:02d}"
+        draw.text((x + 16, y + 13), number, font=small_font, fill=(255, 190, 215, 255))
+        word = str(item.get("text", "")).strip()
+        meaning = str(item.get("zh_meaning", "")).strip()
+        word_lines = wrap_pixels(word, word_font, col_w - 36)
+        yy = y + 43
+        for line in word_lines[:2]:
+            draw.text((x + 18, yy), line, font=word_font, fill=(255, 255, 255, 255),
+                      stroke_width=1, stroke_fill=(0, 0, 0, 100))
+            yy += 35
+        yy += 5
+        meaning_lines = wrap_pixels(meaning, meaning_font, col_w - 36)
+        for line in meaning_lines[:3]:
+            draw.text((x + 18, yy), line, font=meaning_font, fill=(255, 224, 235, 255))
+            yy += 31
+
+    # Keep a safe footer clear of the final card and within the frame.
+    draw.text((448, 1182), "REVIEW • REMEMBER • REPEAT", font=small_font,
+              fill=(255, 255, 255, 220), anchor="mm")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    base.convert("RGB").save(output_path, quality=95)
+    print(f"[Vocabulary recap] Generated {output_path}")
+    return output_path
 
 def make_video(
     words: list[dict],
@@ -483,7 +564,7 @@ def main():
     parser.add_argument("--background", type=Path, default=BACKGROUND)
     parser.add_argument("--audio", type=Path, default=AUDIO)
     parser.add_argument("--output", type=Path, default=OUTPUT)
-    parser.add_argument("--refresh-vocab", action="store_true", help="Force Gemini to select a fresh set of 10 words")
+    parser.add_argument("--refresh-vocab", action="store_true", help="Force Groq to select a fresh set of 10 words")
     args = parser.parse_args()
     result = whisper_transcribe(args.audio, args.model)
     print("[Transcript]", result["text"])
