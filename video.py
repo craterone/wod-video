@@ -388,7 +388,7 @@ def generate_vocabulary_end_card(entries: list[dict], background_path: Path, out
     base = Image.alpha_composite(base, wash)
     draw = ImageDraw.Draw(base, "RGBA")
     en_font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    zh_font_path = "/workspace/wod/fonts/NotoSansCJK-Regular.ttc"
+    zh_font_path = "/workspace/wod-video/data/Hiragino Sans GB.otf"
     if not Path(zh_font_path).exists():
         raise FileNotFoundError(f"Cover Chinese font not found: {zh_font_path}")
     title_font = ImageFont.truetype(en_font_path, 38)
