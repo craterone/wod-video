@@ -11,3 +11,8 @@ data/*
 
 .cron_env
 logs/
+
+# Local publishing idempotency state and lock
+.publish_state.json
+.publish_state.json.tmp
+.publish_state.lock

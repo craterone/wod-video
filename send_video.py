@@ -14,15 +14,20 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
+from publish_state import publish_once
+
 UPLOAD_URL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/upload_media"
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MIN_FILE_SIZE = 6
 
 
 def send_video(video_path: str | Path, webhook_url: str | None = None) -> dict:
-    """Upload an MP4 and send it as a file attachment to a WeCom group."""
+    """Publish the same video to WeCom at most once."""
     path = Path(video_path).expanduser()
+    return publish_once(path, "wecom", lambda: _send_video_once(path, webhook_url))
 
+
+def _send_video_once(path: Path, webhook_url: str | None = None) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"视频不存在: {path}")
 

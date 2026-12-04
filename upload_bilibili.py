@@ -10,6 +10,8 @@ from pathlib import Path
 import requests
 from PIL import Image
 
+from publish_state import publish_once
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 UPLOAD_URL = "https://yt.crater.one/api/bilibili/upload"
@@ -85,6 +87,10 @@ def get_description() -> str:
 
 def upload(video_path: str | Path) -> dict:
     path = Path(video_path).expanduser().resolve()
+    return publish_once(path, "bilibili", lambda: _upload_once(path))
+
+
+def _upload_once(path: Path) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"视频不存在: {path}")
     token = os.environ.get("YT_CRATER_ONE", "").strip()

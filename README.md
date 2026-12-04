@@ -52,6 +52,10 @@ Current Bilibili settings:
 
 WeCom delivery and Bilibili publishing are attempted independently. A failure in one destination does not prevent attempting the other; any publishing failure makes the overall job exit with an error.
 
+### Duplicate-publishing protection
+
+`send_video.py` and `upload_bilibili.py` share `publish_state.py`. Before publishing, it calculates the video's SHA-256 and checks `.publish_state.json` separately for WeCom and Bilibili. After a destination succeeds, the result is recorded; running the same command again with identical video bytes skips that destination. A file lock prevents concurrent local invocations from publishing the same video twice. The state file is local, ignored by Git, and must be preserved across Box restarts. If it is deleted, previously published videos will no longer be recognized. A newly rendered file with different bytes is treated as a new video.
+
 ### Required runtime secrets
 
 Provide these variables to the cron process through the server's secret manager / environment injection or the ignored .cron_env file:
@@ -118,7 +122,7 @@ To generate and publish manually without the cron preflight wrapper:
 .venv/bin/python generate_and_send.py --refresh-vocab
 ```
 
-This sends the generated video to WeCom and uploads it to Bilibili. Both destination credentials must be available in the environment.
+This sends the generated video to WeCom and uploads it to Bilibili. Both destination credentials must be available in the environment. Do not manually call `send_video.py` or `upload_bilibili.py` after this command; those are individual-stage commands. The per-destination SHA-256 guard prevents accidental duplicate publishing when the same MP4 is retried.
 
 ## Individual stages
 
