@@ -40,7 +40,7 @@ Choose medium-frequency words: not basic/high-frequency beginner words and not o
 Do NOT select the Word of the Day headword: {headword!r}, including capitalization variants or inflections of that headword.
 For each item return:
 - lemma: dictionary base form (lowercase)
-- text: the exact surface form as it appears in the transcript (preserve spelling/case)
+- text: the surface form as it appears in the transcript, containing only the word itself (no surrounding punctuation; preserve spelling/case)
 - zh_meaning: concise Chinese meaning, starting with a Chinese part-of-speech label such as "adj. 开心；愉快" or "n. 嘲弄；滑稽模仿". Use semicolons to separate senses.
 Return ONLY valid JSON in this exact shape: {{"words":[{{"lemma":"...","text":"...","zh_meaning":"..."}}]}}.
 Do not add markdown fences or commentary.
@@ -91,7 +91,9 @@ TRANSCRIPT:
         if not isinstance(item, dict):
             raise RuntimeError("Groq vocabulary entry is not an object")
         lemma = str(item.get("lemma", "")).strip().lower()
-        surface = str(item.get("text", "")).strip()
+        # Models occasionally include transcript punctuation (e.g. "former.").
+        # Normalize only surrounding punctuation; retain internal apostrophes/hyphens.
+        surface = str(item.get("text", "")).strip().strip(".,!?;:()[]{}\\\"'“”‘’")
         meaning = str(item.get("zh_meaning", "")).strip()
         key = surface.casefold()
         if not lemma or not surface or not meaning or key in seen:

@@ -6,6 +6,8 @@ Generate a Merriam-Webster Word of the Day learning video and publish it automat
 
 The production schedule runs every day at **09:00 Asia/Shanghai**. The cron host uses UTC, so the installed entry is **01:00 UTC**:
 
+> **Important:** the Box must remain running at the scheduled time. When the Box is hibernated, its VM and cron daemon are stopped, so the job is skipped (cron does not catch up automatically after wake). Keep the Box running, or use an external scheduler that can wake the Box before 01:00 UTC.
+
 ```cron
 0 1 * * * cd /workspace/wod-video && /bin/bash ./cron_daily.sh >> logs/daily_wod.log 2>&1
 ```
