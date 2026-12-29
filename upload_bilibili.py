@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Upload a generated Merriam-Webster WOD video to Bilibili."""
+"""将生成的 Merriam-Webster WOD 视频投稿到 Bilibili。"""
 from __future__ import annotations
 
 import argparse
 import os
 import re
+import sys
 from pathlib import Path
 
-import requests
-from PIL import Image
-
 from publish_state import publish_once
+from wod_source import build_source_url, load_episode_metadata, parse_article_slug_info
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -20,38 +19,52 @@ PARTITION_ID = "208"
 
 
 def video_metadata(video_path: Path) -> tuple[str, str, str]:
-    match = re.match(r"(?P<word>.+)_(?P<year>\d{4})_(?P<month>\d{2})_(?P<day>\d{2})$", video_path.stem)
+    """解析投稿所需的单词、日期与来源链接（优先消费 metadata.json，缺失时回退 HTML）。"""
+    match = re.match(
+        r"(?P<word>.+)_(?P<year>\d{4})_(?P<month>\d{2})_(?P<day>\d{2})$",
+        video_path.stem,
+    )
     if not match:
         raise ValueError(f"视频文件名不符合 <word>_YYYY_MM_DD.mp4 格式: {video_path.name}")
     word = match.group("word").replace("_", " ").strip()
-    date = f"{match.group('year')}-{match.group('month')}-{match.group('day')}"
+    wod_date = f"{match.group('year')}-{match.group('month')}-{match.group('day')}"
 
-    # The latest WOD article can be dated one day behind the server's local date.
-    # Prefer the article's own og:url / data-wotd-slug over the output filename date.
-    html_path = DATA / "word_of_the_day.html"
-    if html_path.is_file():
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
-        og_url = soup.select_one('meta[property="og:url"]')
-        slug_node = soup.select_one("[data-wotd-slug]")
-        article_slug = (
-            og_url.get("content", "").rstrip("/").rsplit("/", 1)[-1]
-            if og_url and og_url.get("content")
-            else (slug_node.get("data-wotd-slug", "") if slug_node else "")
-        )
-        article_match = re.match(r"(?P<slug>.+)-(?P<date>\d{4}-\d{2}-\d{2})$", article_slug)
-        if article_match:
-            article_word = article_match.group("slug").replace("-", " ").strip()
+    metadata = load_episode_metadata(DATA / "metadata.json")
+    meta_word = str(metadata.get("word", "")).strip()
+    meta_date = str(metadata.get("date", "")).strip()
+    source_url = ""
+
+    # 仅在 metadata.json 与当前视频对应同一词条时采用其中记录的日期与来源链接，
+    # 避免手动补发历史视频时误读当日元数据。
+    meta_matches_video = bool(
+        meta_word and re.sub(r"[^a-z0-9]+", "_", meta_word.lower()).strip("_") == match.group("word").lower()
+    )
+    if meta_matches_video:
+        word = meta_word
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", meta_date):
+            wod_date = meta_date
+        source_url = str(metadata.get("source_url", "")).strip()
+
+    # 兼容未携带 source_url 的旧元数据：若本地存在 WOD HTML 则提取文章规范 slug 与日期
+    if not source_url:
+        html_path = DATA / "word_of_the_day.html"
+        if html_path.is_file():
+            article_word, article_date = parse_article_slug_info(
+                html_path.read_text(encoding="utf-8")
+            )
             if article_word:
                 word = article_word
-            date = article_match.group("date")
+            if article_date:
+                wod_date = article_date
+        source_url = build_source_url(word, wod_date)
 
-    slug = word.lower().replace(" ", "-")
-    source_url = f"https://www.merriam-webster.com/word-of-the-day/{slug}-{date}"
-    return word, date, source_url
+    return word, wod_date, source_url
 
 
 def make_cover(output_path: Path) -> Path:
+    """从 data/word_card.png 顶部裁切 4:3 JPEG 封面。"""
+    from PIL import Image
+
     card_path = DATA / "word_card.png"
     if not card_path.is_file():
         raise FileNotFoundError(f"封面源文件不存在: {card_path}")
@@ -68,11 +81,17 @@ def make_cover(output_path: Path) -> Path:
 
 
 def get_description() -> str:
+    """获取视频简介：优先读取 metadata.json 中的 definition，缺失时回退解析本地 HTML。"""
+    metadata = load_episode_metadata(DATA / "metadata.json")
+    meta_desc = str(metadata.get("definition") or metadata.get("description") or "").strip()
+    if meta_desc:
+        return meta_desc[:1000]
+
     html_path = DATA / "word_of_the_day.html"
     if not html_path.is_file():
         return ""
-    import sys
-    sys.path.insert(0, "/workspace/wod")
+    if "/workspace/wod" not in sys.path:
+        sys.path.insert(0, "/workspace/wod")
     try:
         from get_content import parse_html_content
 
@@ -85,20 +104,23 @@ def get_description() -> str:
 
 
 def upload(video_path: str | Path) -> dict:
+    """带 SHA-256 幂等保护的 Bilibili 投稿入口。"""
     path = Path(video_path).expanduser().resolve()
     return publish_once(path, "bilibili", lambda: _upload_once(path))
 
 
 def _upload_once(path: Path) -> dict:
+    import requests
+
     if not path.is_file():
         raise FileNotFoundError(f"视频不存在: {path}")
     token = os.environ.get("YT_CRATER_ONE", "").strip()
     if not token:
         raise RuntimeError("环境变量 YT_CRATER_ONE 未设置")
 
-    word, date, source_url = video_metadata(path)
+    word, wod_date, source_url = video_metadata(path)
     cover_path = make_cover(DATA / f"{path.stem}_cover.jpg")
-    title = f"每日一词 - {word} {date}"
+    title = f"每日一词 - {word} {wod_date}"
     description = get_description()
     tags = "背单词,英语学习,英语听力"
 
@@ -130,13 +152,16 @@ def _upload_once(path: Path) -> dict:
     if not bvid:
         raise RuntimeError(f"Bilibili 返回成功但缺少 BV 号: {result}")
     print(f"Bilibili upload succeeded: https://www.bilibili.com/video/{bvid}")
-    print(f"Season added: {data.get('season_added')}; season: {data.get('season_id')}; {data.get('season_message', '')}")
+    print(
+        f"Season added: {data.get('season_added')}; "
+        f"season: {data.get('season_id')}; {data.get('season_message', '')}"
+    )
     return result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Upload a WOD video to Bilibili.")
-    parser.add_argument("video", help="Generated MP4 path")
+    parser = argparse.ArgumentParser(description="将 WOD 视频投稿到 Bilibili。")
+    parser.add_argument("video", help="已生成的 MP4 文件路径")
     args = parser.parse_args()
     upload(args.video)
 

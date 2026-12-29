@@ -1,124 +1,213 @@
+"""WOD 三阶段视频生成主流水线。
+
+流水线明确分为四个解耦阶段：
+1. 素材获取（`WodSource`）：默认抓取 Merriam-Webster 页面并下载音频，也可切换为本地/外部预置素材。
+2. 词级字幕（`TranscriptSource`）：默认执行 Whisper 转录，也可直接下载或读取外部字幕 JSON（参考 `data/episode_7151_subtitle.json`）。
+3. 三阶段视频编排（`build_three_stage_video`）：AI 选词 → 单词海报 → Stage 1–4 渲染拼接。
+4. 成品压缩（`compress_final_video`）：输出 `data/<word>_YYYY_MM_DD.mp4`。
+"""
 from __future__ import annotations
 
 import argparse
-import re
-import subprocess
-import sys
-from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
-from zoneinfo import ZoneInfo
 
-from main import download_audio, download_html, extract_word_and_audio
-from video import whisper_transcribe
+from build_three_stage import build_three_stage_video
+from media import compress_final_video
+from transcript import (
+    SubtitleJsonTranscriptSource,
+    TranscriptSource,
+    WhisperTranscriptSource,
+)
+from wod_source import (
+    AUDIO_FILE,
+    DATA,
+    DEFAULT_WOD_URL,
+    METADATA_FILE,
+    LocalWodSource,
+    MerriamWebsterSource,
+    WodSource,
+    date_from_url,
+    validate_wod_url,
+)
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-DEFAULT_WOD_URL = "https://www.merriam-webster.com/word-of-the-day"
+
+__all__ = [
+    "DATA",
+    "DEFAULT_WOD_URL",
+    "ROOT",
+    "date_from_url",
+    "main",
+    "run",
+    "validate_wod_url",
+]
 
 
-def date_from_url(url: str) -> str:
-    """Return YYYY-MM-DD from a dated WOD URL, else today's date."""
-    match = re.search(r"-(\d{4})-(\d{2})-(\d{2})$", urlparse(url).path.rstrip("/"), re.I)
-    if not match:
-        return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
-    year, month, day = map(int, match.groups())
-    return date(year, month, day).isoformat()
+def _resolve_wod_source(
+    *,
+    wod_source: WodSource | None,
+    wod_url: str,
+    skip_fetch: bool,
+    audio_path: Path | None,
+    metadata_path: Path | None,
+    word: str | None,
+    wod_date: str | None,
+) -> WodSource:
+    """根据调用参数构建 WOD 素材来源实现。"""
+    if wod_source is not None:
+        return wod_source
+    if skip_fetch:
+        return LocalWodSource(
+            metadata_path=metadata_path or METADATA_FILE,
+            audio_path=audio_path or AUDIO_FILE,
+            word=word,
+            wod_date=wod_date,
+        )
+    return MerriamWebsterSource(wod_url=wod_url, data_dir=DATA)
 
 
-def validate_wod_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in {"www.merriam-webster.com", "merriam-webster.com"}:
-        raise ValueError("--wod-url must be an HTTPS Merriam-Webster Word of the Day URL")
-    if "/word-of-the-day" not in parsed.path:
-        raise ValueError("--wod-url must point to a Merriam-Webster Word of the Day page")
-    return url
+def _resolve_transcript_source(
+    *,
+    transcript_source: TranscriptSource | None,
+    subtitle_json: str | Path | None,
+    subtitle_time_unit: str,
+    model: str,
+) -> TranscriptSource:
+    """根据调用参数构建词级字幕来源实现。"""
+    if transcript_source is not None:
+        return transcript_source
+    if subtitle_json is not None:
+        return SubtitleJsonTranscriptSource(
+            subtitle_json,
+            time_unit=subtitle_time_unit,
+        )
+    return WhisperTranscriptSource(model_name=model)
 
 
-def run(model: str = "small", refresh_vocab: bool = False, wod_url: str = DEFAULT_WOD_URL) -> Path:
-    wod_url = validate_wod_url(wod_url)
-    wod_date = date_from_url(wod_url)
+def run(
+    model: str = "small",
+    refresh_vocab: bool = False,
+    wod_url: str = DEFAULT_WOD_URL,
+    *,
+    subtitle_json: str | Path | None = None,
+    subtitle_time_unit: str = "ms",
+    skip_fetch: bool = False,
+    audio_path: Path | None = None,
+    metadata_path: Path | None = None,
+    word: str | None = None,
+    wod_date: str | None = None,
+    wod_source: WodSource | None = None,
+    transcript_source: TranscriptSource | None = None,
+) -> Path:
+    """执行端到端 WOD 学习视频生成流水线并返回最终压缩后的 MP4 路径。"""
+    resolved_wod_source = _resolve_wod_source(
+        wod_source=wod_source,
+        wod_url=wod_url,
+        skip_fetch=skip_fetch,
+        audio_path=audio_path,
+        metadata_path=metadata_path,
+        word=word,
+        wod_date=wod_date,
+    )
+    resolved_transcript_source = _resolve_transcript_source(
+        transcript_source=transcript_source,
+        subtitle_json=subtitle_json,
+        subtitle_time_unit=subtitle_time_unit,
+        model=model,
+    )
 
     print("\n========== WOD VIDEO PIPELINE ==========")
-    print(f"WOD URL: {wod_url}")
-    print("Output filename will use the extracted headword and WOD date.")
-    print("\n[1/5] Download Merriam-Webster Word of the Day page")
-    # The undated landing page can be served stale by an intermediary cache.
-    # Add a Shanghai-date cache key so each daily run fetches a fresh representation.
-    if not re.search(r"-\d{4}-\d{2}-\d{2}$", urlparse(wod_url).path.rstrip("/"), re.I):
-        parts = urlparse(wod_url)
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
-        query["_wod_refresh"] = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
-        wod_url = urlunparse(parts._replace(query=urlencode(query)))
-    html_path = Path(download_html(wod_url))
-
-    print("\n[2/5] Extract headword and pronunciation audio URL")
-    metadata = extract_word_and_audio(html_path, page_url=wod_url)
-    # Verify the visible publication date before downloading/transcribing anything.
-    html = html_path.read_text(encoding="utf-8")
-    page_date = re.search(
-        r'aria-label="Word of the Day"[^>]*>.*?<h1[^>]*>Word of the Day:</h1>\s*<span[^>]*>([A-Z][a-z]+ \d{1,2}, \d{4})</span>',
-        html, re.S,
-    )
-    if not page_date:
-        raise RuntimeError("Could not verify the publication date displayed on the Merriam-Webster WOD page.")
-    actual_date = datetime.strptime(page_date.group(1), "%B %d, %Y").date().isoformat()
-    if actual_date != wod_date:
-        raise RuntimeError(f"Stale Merriam-Webster page: expected {wod_date}, received {actual_date} ({metadata['word']}). Refusing to generate/publish.")
-    if not metadata.get("word"):
-        raise RuntimeError("Could not extract the Word of the Day headword.")
-    # Use a filesystem-safe form of the actual headword in the output filename.
-    word_slug = re.sub(r"[^a-z0-9]+", "_", metadata["word"].lower()).strip("_")
-    if not word_slug:
-        raise RuntimeError(f"Could not create a safe filename from headword: {metadata['word']!r}")
-    output = DATA / f"{word_slug}_{wod_date.replace('-', '_')}.mp4"
+    print("\n[1/4] Prepare Word of the Day episode metadata and audio")
+    episode = resolved_wod_source.fetch()
+    output = DATA / episode.output_filename
+    print(f"Word:    {episode.word}")
+    print(f"Date:    {episode.date}")
+    print(f"Audio:   {episode.audio_path}")
     print(f"Output:  {output}")
 
-    print("\n[3/5] Download pronunciation audio")
-    audio_path = download_audio(metadata["audio_url"])
-    if not audio_path.exists() or audio_path.stat().st_size == 0:
-        raise RuntimeError(f"Audio download failed or produced an empty file: {audio_path}")
+    print("\n[2/4] Acquire normalized word-level transcript")
+    transcript = resolved_transcript_source.load(
+        audio_path=episode.audio_path,
+        headword=episode.word,
+    )
+    if not transcript.words:
+        raise RuntimeError("Transcript source returned no word-level timestamps; refusing to render.")
 
-    print("\n[4/5] Transcribe audio; AI vocabulary selection and AI Chinese meanings will run before poster generation")
-    result = whisper_transcribe(audio_path, model)
-    if not result.get("words"):
-        raise RuntimeError("Whisper returned no word-level timestamps; refusing to render an empty video.")
+    print("\n[3/4] Render the three-stage learning video")
+    raw_video = build_three_stage_video(
+        words=transcript.words,
+        headword=episode.word,
+        audio_path=episode.audio_path,
+        refresh_vocab=refresh_vocab,
+        data_dir=DATA,
+    )
 
-    print("\n[5/5] Render the three-stage learning video")
-    command = [sys.executable, str(ROOT / "build_three_stage.py")]
-    if refresh_vocab:
-        command.append("--refresh-vocab")
-    subprocess.run(command, check=True, cwd=ROOT)
-
-    # Preserve 896x1200 resolution; reduce file size through encoding only.
-    subprocess.run([
-        "ffmpeg", "-y", "-i", str(DATA / "wod_video.mp4"),
-        "-map", "0:v:0", "-map", "0:a:0",
-        "-c:v", "libx264", "-preset", "slow", "-crf", "25",
-        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
-        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
-        str(output),
-    ], check=True)
+    print("\n[4/4] Compress final deliverable MP4")
+    compress_final_video(raw_video, output)
 
     print("\n========== PIPELINE COMPLETE ==========")
-    print(f"Word:   {metadata['word']}")
-    print(f"Date:   {wod_date}")
-    print(f"Audio:  {audio_path}")
+    print(f"Word:   {episode.word}")
+    print(f"Date:   {episode.date}")
+    print(f"Audio:  {episode.audio_path}")
     print(f"Video:  {output} ({output.stat().st_size:,} bytes)")
-    print(f"Words:  {len(result['words'])}")
+    print(f"Words:  {len(transcript.words)} ({transcript.source})")
     return output
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate a three-stage Merriam-Webster Word of the Day learning video."
+        description="生成三阶段 Merriam-Webster Word of the Day 学习视频。"
     )
-    parser.add_argument("--wod-url", default=DEFAULT_WOD_URL,
-                        help="Merriam-Webster WOTD page URL; output is named <word>_YYYY_MM_DD.mp4")
-    parser.add_argument("--model", default="small", choices=["tiny", "base", "small", "medium", "large"])
-    parser.add_argument("--refresh-vocab", action="store_true", help="Force Groq to select a fresh set of 10 words")
+    parser.add_argument(
+        "--wod-url",
+        default=DEFAULT_WOD_URL,
+        help="Merriam-Webster WOTD 页面 URL；输出命名为 <word>_YYYY_MM_DD.mp4",
+    )
+    parser.add_argument(
+        "--model",
+        default="small",
+        choices=["tiny", "base", "small", "medium", "large"],
+        help="未指定 --subtitle-json 时使用的 Whisper 模型",
+    )
+    parser.add_argument(
+        "--refresh-vocab",
+        action="store_true",
+        help="强制 Groq 重新挑选 10 个学习词汇",
+    )
+    parser.add_argument(
+        "--subtitle-json",
+        default=None,
+        help="外部字幕 JSON 路径或 URL（参考 data/episode_7151_subtitle.json）；指定后跳过 Whisper 转录",
+    )
+    parser.add_argument(
+        "--subtitle-time-unit",
+        default="ms",
+        choices=["ms", "s"],
+        help="外部段式字幕 JSON 的时间戳单位（默认 ms）",
+    )
+    parser.add_argument(
+        "--skip-fetch",
+        action="store_true",
+        help="跳过 WOD 网页抓取，直接使用本地已有音频与元数据（解耦网页请求）",
+    )
+    parser.add_argument("--audio", type=Path, default=None, help="配合 --skip-fetch 指定音频文件路径")
+    parser.add_argument("--metadata", type=Path, default=None, help="配合 --skip-fetch 指定 metadata.json 路径")
+    parser.add_argument("--word", default=None, help="配合 --skip-fetch 手动覆盖单词词头")
+    parser.add_argument("--date", default=None, help="配合 --skip-fetch 手动覆盖日期（YYYY-MM-DD）")
     args = parser.parse_args()
-    run(args.model, refresh_vocab=args.refresh_vocab, wod_url=args.wod_url)
+
+    run(
+        model=args.model,
+        refresh_vocab=args.refresh_vocab,
+        wod_url=args.wod_url,
+        subtitle_json=args.subtitle_json,
+        subtitle_time_unit=args.subtitle_time_unit,
+        skip_fetch=args.skip_fetch,
+        audio_path=args.audio,
+        metadata_path=args.metadata,
+        word=args.word,
+        wod_date=args.date,
+    )
 
 
 if __name__ == "__main__":

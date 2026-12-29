@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Persistent, per-destination idempotency for publishing a video file."""
+"""基于文件锁与内容 SHA-256 的分渠道幂等发布保护。"""
 from __future__ import annotations
 
 import fcntl
 import hashlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -16,6 +17,7 @@ T = TypeVar("T")
 
 
 def _digest(path: Path) -> str:
+    """流式计算视频文件的 SHA-256 摘要。"""
     hasher = hashlib.sha256()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
@@ -24,10 +26,9 @@ def _digest(path: Path) -> str:
 
 
 def publish_once(video_path: str | Path, destination: str, action: Callable[[], T]) -> T | dict:
-    """Run action once per exact video content and destination.
+    """保证同一视频内容在同一发布渠道最多成功执行一次。
 
-    The lock covers both the remote request and state update, preventing two
-    local processes from publishing the same video concurrently.
+    文件锁覆盖远端请求与状态写回，防止并发进程对同一视频重复发布。
     """
     path = Path(video_path).expanduser().resolve()
     digest = _digest(path)
@@ -54,10 +55,13 @@ def publish_once(video_path: str | Path, destination: str, action: Callable[[], 
             published[key] = {
                 "video": path.name,
                 "sha256": digest,
-                "published_at": __import__("datetime").datetime.now().astimezone().isoformat(),
+                "published_at": datetime.now().astimezone().isoformat(),
             }
             temporary = STATE_PATH.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.write_text(
+                json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
             os.replace(temporary, STATE_PATH)
             return result
         finally:
