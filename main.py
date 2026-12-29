@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 HTML_FILE = DATA / "word_of_the_day.html"
 AUDIO_FILE = DATA / "audio.mp3"
-WORDS_FILE = DATA / "words.json"
-SRT_FILE = DATA / "captions.srt"
-VTT_FILE = DATA / "captions.vtt"
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
@@ -107,54 +104,6 @@ def download_audio(url: str, output_path: Path = AUDIO_FILE) -> Path:
         output_path.write_bytes(response.content)
     print(f"Saved audio: {output_path} ({output_path.stat().st_size:,} bytes)")
     return output_path
-
-def transcribe_word_level(audio_path: Path, model_name: str = "medium", headword: str = "") -> dict:
-    """Run OpenAI Whisper and use its word-level timestamps."""
-    import whisper
-
-    print(f"[3/4] Loading Whisper model: {model_name}")
-    model = whisper.load_model(model_name, device="cpu")
-    print("[4/4] Transcribing audio with word timestamps...")
-    result = model.transcribe(
-        str(audio_path),
-        language="en",
-        word_timestamps=True,
-        fp16=False,
-        verbose=False,
-        temperature=0,
-        initial_prompt=f"The word is {headword}." if headword else None,
-    )
-    words = []
-    for segment in result.get("segments", []):
-        for item in segment.get("words", []):
-            words.append({
-                "start": round(float(item["start"]), 3),
-                "end": round(max(float(item["end"]), float(item["start"]) + 0.08), 3),
-                "word": item["word"].strip(),
-                "probability": round(float(item.get("probability", 0.0)), 4),
-            })
-    payload = {"text": result.get("text", "").strip(), "words": words}
-    WORDS_FILE.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    write_subtitles(words)
-    return payload
-
-def timestamp(seconds: float, vtt: bool = False) -> str:
-    ms = round(seconds * 1000)
-    h, ms = divmod(ms, 3_600_000)
-    m, ms = divmod(ms, 60_000)
-    s, ms = divmod(ms, 1000)
-    sep = "." if vtt else ","
-    return f"{h:02}:{m:02}:{s:02}{sep}{ms:03}"
-
-def write_subtitles(words: list[dict]) -> None:
-    srt, vtt = [], ["WEBVTT", ""]
-    for i, item in enumerate(words, 1):
-        start, end, word = item["start"], item["end"], item["word"]
-        srt.append(f"{i}\n{timestamp(start)} --> {timestamp(end)}\n{word}\n")
-        vtt.append(f"{timestamp(start, True)} --> {timestamp(end, True)}\n{word}\n")
-    SRT_FILE.write_text("\n".join(srt), encoding="utf-8")
-    VTT_FILE.write_text("\n".join(vtt), encoding="utf-8")
-    print(f"Saved {len(words)} word captions: {SRT_FILE}, {VTT_FILE}")
 
 def main():
     """Fetch today's WOTD page and download its pronunciation audio."""

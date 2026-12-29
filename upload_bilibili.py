@@ -75,7 +75,6 @@ def get_description() -> str:
     sys.path.insert(0, "/workspace/wod")
     try:
         from get_content import parse_html_content
-        from bs4 import BeautifulSoup
 
         parsed = parse_html_content(html_path.read_text(encoding="utf-8"))
         definition = parsed.get("definition", "").strip()

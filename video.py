@@ -118,8 +118,6 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Side,Liberation Sans,38,&H70FFFFFF,&H000000FF,&H90202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,24,24,0,1
 Style: Normal,Liberation Sans,40,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
 Style: Active,Liberation Sans,40,&H001A6E00,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.5,0,5,20,20,0,1
-Style: Mask,Liberation Sans,40,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,20,20,0,1
-Style: MaskSide,Liberation Sans,38,&HFFFFFFFF,&HFFFFFFFF,&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,3,2,0,5,24,24,0,1
 Style: Meaning,Noto Sans CJK SC,42,&H00FFFFFF,&H000000FF,&H80202A30,&H50000000,1,0,0,0,100,100,0,0,1,1.2,0,5,20,20,0,1
 Style: ProgressBg,Liberation Sans,30,&H66000000,&H000000FF,&H00000000,&H66000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 Style: ProgressActive,Noto Sans CJK SC,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
@@ -131,10 +129,6 @@ Style: ProgressTime,Liberation Sans,18,&H00FFFFFF,&H000000FF,&H80000000,&H000000
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    from PIL import ImageFont
-    font_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-    font_normal = ImageFont.truetype(font_path, 40)
-    font_side = ImageFont.truetype(font_path, 38)
     words = [dict(item) for item in words]
     masked_indices = masked_indices or set()
     underline_indices = underline_indices or set()
@@ -167,20 +161,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             rendered.append(token)
         return " ".join(rendered)
 
-
-    def word_centers(bounds: tuple[int, int], font, scale: float = 1.0) -> dict[int, int]:
-        first, stop = bounds
-        texts = [str(words[j].get("word", "")).strip() for j in range(first, stop)]
-        widths = [font.getlength(t) * scale for t in texts]
-        space = font.getlength(" ") * scale
-        total = sum(widths) + space * max(0, len(widths) - 1)
-        cursor = 448.0 - total / 2
-        result = {}
-        for j, width in zip(range(first, stop), widths):
-            result[j] = round(cursor + width / 2)
-            cursor += width + space
-        return result
-
     rows: list[str] = []
     scroll_ms = 360
     row_step = 50
@@ -198,9 +178,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         center_y = 340
         clip = r"\clip(0,190,896,490)"
 
-        # Side rows: each mask is its own one-word ASS event. BorderStyle=3
-        # only reliably creates an opaque box for a complete dialogue event;
-        # inline style resets inside a multi-word line are ignored by libass.
+        # 渲染当前活跃行上下的上下文歌词行
         for offset in (-3, -2, -1, 1, 2, 3):
             neighbor_index = chunk_index + offset
             if not (0 <= neighbor_index < len(chunks)):
@@ -211,7 +189,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             tag = rf"{{\an5\move(448,{y},448,{y-row_step},{move_start},{move_end})\blur0.25\fscx98\fscy98{clip}}}"
             rows.append(f"Dialogue: 0,{ass_time(chunk_start)},{ass_time(side_end)},Side,,0,0,0,,{tag}{chunk_text(neighbor_bounds, 'Side')}")
 
-        centers = word_centers(chunk_bounds, font_normal)
         for active_index in range(first, stop):
             word_start = float(words[active_index]["start"])
             word_end = float(words[active_index + 1]["start"]) if active_index + 1 < stop else next_start

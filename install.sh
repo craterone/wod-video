@@ -9,5 +9,5 @@ if [[ ! -x "$VENV/bin/python" ]]; then
 fi
 
 "$VENV/bin/python" -m pip install --upgrade pip
-"$VENV/bin/python" -m pip install --no-cache-dir -r requirements.txt
+"$VENV/bin/python" -m pip install --no-cache-dir -e .
 "$VENV/bin/python" -c 'import torch, whisper; print("torch", torch.__version__); print("OpenAI Whisper import OK")'

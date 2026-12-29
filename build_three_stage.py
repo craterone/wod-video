@@ -1,6 +1,6 @@
 from pathlib import Path
 import json, subprocess, argparse
-from video import make_video, write_ass, ass_time, generate_word_poster, generate_vocabulary_end_card
+from video import make_video, write_ass, generate_word_poster, generate_vocabulary_end_card
 from vocabulary import select_vocabulary, vocabulary_word_indices
 
 ROOT=Path(__file__).resolve().parent; D=ROOT/'data'
@@ -62,6 +62,6 @@ concat.write_text("file 'stage1.mp4'\nfile 'stage2.mp4'\nfile 'stage3.mp4'\nfile
 out=D/'wod_video.mp4'
 subprocess.run(['ffmpeg','-y','-f','concat','-safe','0','-i',str(concat),'-c','copy','-movflags','+faststart',str(out)],check=True)
 print('\nSELECTED VOCABULARY')
-for x in vocab: print(f"{x['text']} — {x['zh_meaning']} [{x.get('meaning_source','AI fallback')}]")
+for x in vocab: print(f"{x['text']} — {x['zh_meaning']}")
 print(f'FIRST_PASS_END={first_pass_end:.3f}s; FIRST_PASS={seg1.stat().st_size} bytes; INTERLUDE={dur:.3f}s; REPLAY_TRIM={first:.3f}-{last:.3f}s; VOCAB_RECAP=3.000s')
 print(f'OUTPUT={out} SIZE={out.stat().st_size}')
