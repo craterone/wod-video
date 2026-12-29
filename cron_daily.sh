@@ -33,6 +33,8 @@ if [[ -z "${GROQ_API_KEY:-}" ]]; then
   exit 1
 fi
 
+log 'Daily WOD job preflight starting.'
+
 # Validate key and network access before spending time on transcription/rendering.
 if ! .venv/bin/python - <<'PY'
 import os, requests, sys

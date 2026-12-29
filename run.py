@@ -4,9 +4,10 @@ import argparse
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
+from zoneinfo import ZoneInfo
 
 from main import download_audio, download_html, extract_word_and_audio
 from video import whisper_transcribe
@@ -20,7 +21,7 @@ def date_from_url(url: str) -> str:
     """Return YYYY-MM-DD from a dated WOD URL, else today's date."""
     match = re.search(r"-(\d{4})-(\d{2})-(\d{2})$", urlparse(url).path.rstrip("/"), re.I)
     if not match:
-        return date.today().isoformat()
+        return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
     year, month, day = map(int, match.groups())
     return date(year, month, day).isoformat()
 
@@ -42,10 +43,28 @@ def run(model: str = "small", refresh_vocab: bool = False, wod_url: str = DEFAUL
     print(f"WOD URL: {wod_url}")
     print("Output filename will use the extracted headword and WOD date.")
     print("\n[1/5] Download Merriam-Webster Word of the Day page")
+    # The undated landing page can be served stale by an intermediary cache.
+    # Add a Shanghai-date cache key so each daily run fetches a fresh representation.
+    if not re.search(r"-\d{4}-\d{2}-\d{2}$", urlparse(wod_url).path.rstrip("/"), re.I):
+        parts = urlparse(wod_url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["_wod_refresh"] = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+        wod_url = urlunparse(parts._replace(query=urlencode(query)))
     html_path = Path(download_html(wod_url))
 
     print("\n[2/5] Extract headword and pronunciation audio URL")
     metadata = extract_word_and_audio(html_path, page_url=wod_url)
+    # Verify the visible publication date before downloading/transcribing anything.
+    html = html_path.read_text(encoding="utf-8")
+    page_date = re.search(
+        r'aria-label="Word of the Day"[^>]*>.*?<h1[^>]*>Word of the Day:</h1>\s*<span[^>]*>([A-Z][a-z]+ \d{1,2}, \d{4})</span>',
+        html, re.S,
+    )
+    if not page_date:
+        raise RuntimeError("Could not verify the publication date displayed on the Merriam-Webster WOD page.")
+    actual_date = datetime.strptime(page_date.group(1), "%B %d, %Y").date().isoformat()
+    if actual_date != wod_date:
+        raise RuntimeError(f"Stale Merriam-Webster page: expected {wod_date}, received {actual_date} ({metadata['word']}). Refusing to generate/publish.")
     if not metadata.get("word"):
         raise RuntimeError("Could not extract the Word of the Day headword.")
     # Use a filesystem-safe form of the actual headword in the output filename.
