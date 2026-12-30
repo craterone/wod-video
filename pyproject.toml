@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wod-video"
+version = "0.1.0"
+description = "Generate Merriam-Webster Word of the Day learning videos and publish them to WeCom and Bilibili."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "pillow>=10.0",
+    "requests[socks]>=2.31",
+]
+
+[project.scripts]
+wod-fetch = "main:main"
+wod-render = "video:main"
+wod-run = "run:main"
+wod-publish = "generate_and_send:main"
+wod-send-wecom = "send_video:main"
+wod-upload-bilibili = "upload_bilibili:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = [
+    "build_three_stage",
+    "cards",
+    "generate_and_send",
+    "main",
+    "media",
+    "publish_state",
+    "run",
+    "send_video",
+    "subtitles",
+    "transcript",
+    "upload_bilibili",
+    "video",
+    "vocabulary",
+    "wod_source",
+]

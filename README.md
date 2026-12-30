@@ -1,155 +1,154 @@
 # wod-video
 
-Generate a Merriam-Webster Word of the Day learning video and publish it automatically to WeCom and Bilibili.
+从 Twig 接口自动获取 Merriam-Webster 每日一词（Word of the Day）音频、词级字幕与 RSS 简介，渲染三阶段学习视频，并自动发布到企业微信群机器人与 Bilibili。
 
-## Daily automated publishing
+## 流程架构与模块说明
 
-The production schedule runs every day at **09:00 Asia/Shanghai**. The cron host uses UTC, so the installed entry is **01:00 UTC**:
+流水线由 `run.py` 编排为四个职责清晰的阶段：
 
-> **Important:** the Box must remain running at the scheduled time. When the Box is hibernated, its VM and cron daemon are stopped, so the job is skipped (cron does not catch up automatically after wake). Keep the Box running, or use an external scheduler that can wake the Box before 01:00 UTC.
+1. **素材获取（`wod_source.py`）**：
+   - `TwigApiSource`：请求 `TWIG_API_URL`（默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`，使用 `TWIG_API_KEY` Bearer 鉴权）获取最新一期 WOD 元数据、预签名音频直链、字幕直链与 RSS `xml`。
+   - 从 `xml` 的 `<description>` 清洗纯文本简介写入 `metadata.json`（用于 Bilibili 简介），下载 MP3 至 `data/audio.mp3`。
+   - `LocalWodSource`（`--skip-fetch`）：跳过接口请求，直接消费本地已有音频与元数据用于离线调试。
+2. **词级字幕标准化（`transcript.py`）**：
+   - `SubtitleJsonTranscriptSource`：下载 Twig 返回的字幕 JSON（或读取本地文件），将分句 + 毫秒级 token 格式（参考 `data/episode_7151_subtitle.json`，自动合并连字符词与标点）标准化为秒级 `data/words.json`，也兼容已标准化的 `words.json`。
+3. **三阶段视频渲染（`build_three_stage.py` + `vocabulary.py` / `subtitles.py` / `cards.py` / `media.py`）**：
+   - Stage 0：Groq AI 挑选 10 个中高级词汇及中文释义并缓存。
+   - Stage 0.5：生成开场单词海报。
+   - Stage 1–4：难词挖空首遍听读 → 过场提示 → 释义高亮复听 → 3 秒双语复盘卡，无损拼接为 `data/wod_video.mp4`。
+4. **压缩、防重登记与自动发布（`media.py` / `send_video.py` / `upload_bilibili.py` / `publish_state.py`）**：
+   - 二次压缩为 `data/<word>_YYYY_MM_DD.mp4`，将当前期次写入 `.publish_state.json` 的已生成记录。
+   - 通过分渠道 SHA-256 幂等锁独立发布至企业微信与 Bilibili。
+
+### 去重记录与企业微信告警
+
+- 允许跨日生成（不强校验发布日期必须等于当天），通过 `.publish_state.json` 中的 `generated` 字段按期次唯一键（优先 `episode:<id>`）记录已生成的视频。
+- 当检测到**重复期次**（已生成过）或**素材/字幕缺失**（音频、字幕、词头缺失或下载/解析失败）时，流水线会立即报错中止，并通过 `send_video.notify_wecom_error()` 向企业微信群机器人发送异常告警文本。
+
+## 每日定时自动发布
+
+生产环境定时任务每天 **09:00 Asia/Shanghai** 执行。由于宿主机使用 UTC 时区，crontab 配置为 **01:00 UTC**：
+
+> **注意：** 宿主 VM 在定时时间点必须处于运行状态；休眠后 cron 守护进程停止，唤醒后不会自动补跑。
 
 ```cron
 0 1 * * * cd /workspace/wod-video && /bin/bash ./cron_daily.sh >> logs/daily_wod.log 2>&1
 ```
 
-Install or update the schedule on the server:
+配置或检查 crontab：
 
 ```bash
 crontab -e
-```
-
-Add the line above, save, then verify it:
-
-```bash
 crontab -l
 ```
 
-### What the scheduled job does
+### 定时脚本执行步骤
 
-cron_daily.sh runs the following steps:
+`cron_daily.sh` 会依次执行：
 
-1. Changes to /workspace/wod-video and acquires a lock at /tmp/wod-video-cron.lock to prevent overlapping runs.
-2. Loads runtime secrets from .cron_env and configures the HTTP/SOCKS proxies and CA bundle needed by the server environment.
-3. Checks that GROQ_API_KEY is present and validates it against the Groq models endpoint. If the preflight fails, video generation is skipped.
-4. Runs generate_and_send.py --refresh-vocab to fetch the latest WOD, generate the video, and request a fresh set of vocabulary items from Groq.
-5. Sends the generated MP4 to the WeCom group bot.
-6. Uploads the same video to Bilibili with a generated 4:3 cover, then adds the submission to the configured collection.
+1. 切换至 `/workspace/wod-video` 并获取 `/tmp/wod-video-cron.lock` 文件锁，避免重叠执行。
+2. 加载 `.cron_env` 中的运行时密钥，并配置 HTTP/SOCKS 代理与系统 CA 证书路径。
+3. 校验 `GROQ_API_KEY` 与 `TWIG_API_KEY`，并对 Groq `/models` 与 Twig 接口做连通性预检；预检失败则中止后续流程。
+4. 执行 `src/generate_and_send.py --refresh-vocab`，从 Twig 拉取最新一期并生成视频（强制请求新的 10 词精选结果）。
+5. 将生成的 MP4 推送至企业微信群机器人。
+6. 裁切 4:3 封面并将视频投稿至 Bilibili 并加入指定合集。
 
-The Bilibili title format is:
+Bilibili 投稿配置：
 
-```text
-每日一词 - <word> <YYYY-MM-DD>
-```
+- 标题格式：`每日一词 - <word> <YYYY-MM-DD>`
+- 简介来源：Twig 返回 RSS `xml` 中清洗后的 `<description>` 文本（最多 1000 字）
+- 上传接口：`https://yt.crater.one/api/bilibili/upload`
+- 分区 ID：`208`
+- 合集（Season）ID：`9714858`
+- 标签：`背单词,英语学习,英语听力`
+- 来源链接：对应日期的 Merriam-Webster WOD 页面地址
 
-Current Bilibili settings:
+企业微信与 Bilibili 两个渠道互相独立，单渠道失败不会阻断另一渠道；任一失败最终返回非零退出码。
 
-- Upload endpoint: https://yt.crater.one/api/bilibili/upload
-- Partition ID: 208
-- Collection (season) ID: 9714858
-- Tags: 背单词,英语学习,英语听力
-- The source URL points to the corresponding Merriam-Webster WOD article.
-- If the API does not receive a section ID, it adds the submission to the collection's first section.
+### 防重复生成与发布保护
 
-WeCom delivery and Bilibili publishing are attempted independently. A failure in one destination does not prevent attempting the other; any publishing failure makes the overall job exit with an error.
+`run.py`、`send_video.py` 与 `upload_bilibili.py` 共用 `publish_state.py` 维护 `.publish_state.json`（配合 `fcntl.flock` 文件锁）：
 
-### Duplicate-publishing protection
+- `generated`：按期次唯一键记录已生成的 episode，防止重复生成（重复即报错并发送微信告警）。
+- `published`：按渠道记录视频 SHA-256，防止并发或重试造成重复推送。
 
-`send_video.py` and `upload_bilibili.py` share `publish_state.py`. Before publishing, it calculates the video's SHA-256 and checks `.publish_state.json` separately for WeCom and Bilibili. After a destination succeeds, the result is recorded; running the same command again with identical video bytes skips that destination. A file lock prevents concurrent local invocations from publishing the same video twice. The state file is local, ignored by Git, and must be preserved across Box restarts. If it is deleted, previously published videos will no longer be recognized. A newly rendered file with different bytes is treated as a new video.
+该状态文件被 Git 忽略，请在宿主机重启间保留。
 
-### Required runtime secrets
+### 必需环境变量
 
-Provide these variables to the cron process through the server's secret manager / environment injection or the ignored .cron_env file:
+通过宿主机密钥管理或被 Git 忽略的 `.cron_env` 注入：
 
-| Variable | Purpose |
+| 变量名 | 用途 |
 |---|---|
-| GROQ_API_KEY | Required preflight and fresh AI vocabulary selection |
-| WECOM_WEBHOOK_URL | WeCom group bot webhook URL or bot key |
-| YT_CRATER_ONE | Bearer token for the Bilibili upload API |
+| `TWIG_API_KEY` | Twig 最新 WOD 接口 Bearer Token（必填） |
+| `TWIG_API_URL` | Twig 最新 WOD 接口地址（可选，默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`） |
+| `GROQ_API_KEY` | 定时预检与 Groq AI 选词 |
+| `WECOM_WEBHOOK_KEY` | 企业微信群机器人 key（仅填写 key，用于视频推送与重复/缺失告警） |
+| `YT_CRATER_ONE` | Bilibili 上传代理接口 Bearer Token |
 
-Do not commit .cron_env or put secret values in this README. The repository's .gitignore excludes .cron_env.
+生产环境代理约定：
 
-The cron environment also needs the configured proxy endpoints used by cron_daily.sh:
+- HTTP/HTTPS：`http://127.0.0.1:3128`
+- SOCKS：`socks5h://127.0.0.1:1080`
+- CA 证书：`/etc/ssl/certs/ca-certificates.crt`
 
-- HTTP/HTTPS: http://127.0.0.1:3128
-- SOCKS: socks5h://127.0.0.1:1080
-- CA bundle: /etc/ssl/certs/ca-certificates.crt
-
-Make sure these proxy services and the CA bundle are available on the host when cron runs.
-
-### Test and operate the scheduled job
-
-Run a safe preflight test. This checks the Groq credential and network access, but does not generate or publish a video:
+### 运维与安全预检命令
 
 ```bash
+# 安全预检（仅校验 Groq 与 Twig 密钥及连通性，不生成视频、不发布）
 cd /workspace/wod-video
 /bin/bash ./cron_daily.sh --preflight-only
-```
 
-Run the complete daily publishing workflow manually:
-
-```bash
-cd /workspace/wod-video
+# 手动触发完整每日任务
 /bin/bash ./cron_daily.sh
-```
 
-Follow the cron log:
-
-```bash
+# 查看日志
 tail -f logs/daily_wod.log
-```
-
-Check recent execution results:
-
-```bash
 tail -n 200 logs/daily_wod.log
 ```
 
-To temporarily disable automatic publishing, remove or comment out the cron entry with crontab -e. Restore the same entry to re-enable it.
+## 常用开发与运行命令
 
-## One-command video generation
-
-Run only the video-generation pipeline (crawl page → resolve Art19 audio → download MP3 → Whisper word timestamps → render video):
+### 一键生成视频（不发布）
 
 ```bash
-.venv/bin/python run.py --model medium
+# 默认模式：从 Twig 接口获取最新音频与字幕 JSON 并渲染三阶段视频
+.venv/bin/python src/run.py            # 或 .venv/bin/wod-run
+
+# 本地调试：跳过重复检查并关闭企业微信错误告警
+.venv/bin/python src/run.py --allow-duplicate --no-wecom-alert
+
+# 离线模式：跳过 Twig 请求，直接使用本地已有音频与字幕 JSON 渲染
+.venv/bin/python src/run.py --skip-fetch --allow-duplicate --no-wecom-alert \
+  --audio data/audio.mp3 \
+  --subtitle-json data/episode_7151_subtitle.json \
+  --word stoic \
+  --date 2026-12-29
 ```
 
-The generated video is saved using the WOD word and date under data/.
-
-To generate and publish manually without the cron preflight wrapper:
+### 一键生成并发布
 
 ```bash
-.venv/bin/python generate_and_send.py --refresh-vocab
+.venv/bin/python src/generate_and_send.py --refresh-vocab   # 或 .venv/bin/wod-publish --refresh-vocab
 ```
 
-This sends the generated video to WeCom and uploads it to Bilibili. Both destination credentials must be available in the environment. Do not manually call `send_video.py` or `upload_bilibili.py` after this command; those are individual-stage commands. The per-destination SHA-256 guard prevents accidental duplicate publishing when the same MP4 is retried.
-
-## Individual stages
-
-Run only the crawler and audio download:
+### 单阶段独立运行
 
 ```bash
-.venv/bin/python main.py
+# 仅从 Twig 接口拉取最新一期音频、XML 元数据与词级字幕
+.venv/bin/python src/main.py           # 或 .venv/bin/wod-fetch
+
+# 仅从字幕 JSON 与音频渲染单阶段视频
+.venv/bin/python src/video.py --subtitle-json data/words.json
+
+# 仅编排四阶段视频（基于 data/words.json 或指定 --subtitle-json）
+.venv/bin/python src/build_three_stage.py --refresh-vocab
 ```
 
-Render video from the downloaded audio (without crawling again):
-
-```bash
-.venv/bin/python video.py --model medium
-```
-
-Before the first subtitle, the video shows a word poster generated by /workspace/wod/word-day.py (generate_word_card) until the first word timestamp.
-
-The video stage uses OpenAI Whisper's native word_timestamps=True output (no WhisperX or forced-alignment model), writes data/words.json and data/captions.ass, then burns the three-row rolling word captions into the background and muxes the original audio with FFmpeg. The AI-selected ten vocabulary items include AI-generated Chinese meanings (no Youdao lookup); the final 3-second screen displays all ten English words and Chinese meanings over data/bg.png. The optional cue asset data/1.mp3 is mixed in at 1 second; the WOD narration is reduced to 20% volume from 0–4 seconds.
-
-Supported models: tiny, base, small, medium, large. The device is selected automatically: CUDA when available, otherwise CPU.
-
-## Dependencies
+## 安装依赖
 
 ```bash
 ./install.sh
 ```
 
-FFmpeg must be installed with libass support (ffmpeg -filters | grep ass).
-
-Outputs include data/word_of_the_day.html, data/metadata.json, data/audio.mp3, data/1.mp3, data/words.json, data/captions.ass, and the generated MP4. Keep data/1.mp3 alongside the project to enable the intro cue mix.
+系统需安装支持 `libass` 滤镜的 FFmpeg（可通过 `ffmpeg -filters | grep ass` 确认）及 `ffprobe`。

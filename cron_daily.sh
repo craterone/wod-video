@@ -33,11 +33,19 @@ if [[ -z "${GROQ_API_KEY:-}" ]]; then
   exit 1
 fi
 
+if [[ -z "${TWIG_API_KEY:-}" ]]; then
+  log 'ERROR: TWIG_API_KEY missing; aborting before video generation.'
+  exit 1
+fi
+
 log 'Daily WOD job preflight starting.'
 
-# Validate key and network access before spending time on transcription/rendering.
+# Validate Groq and Twig API credentials and network access before rendering.
 if ! .venv/bin/python - <<'PY'
 import os, requests, sys
+from wod_source import resolve_twig_api_url
+
+ok = True
 try:
     response = requests.get(
         "https://api.groq.com/openai/v1/models",
@@ -45,13 +53,33 @@ try:
         timeout=20,
     )
     print("Groq authenticated preflight HTTP", response.status_code)
-    sys.exit(0 if response.status_code == 200 else 1)
+    if response.status_code != 200:
+        ok = False
 except Exception as exc:
     print("Groq preflight error:", type(exc).__name__, str(exc)[:200])
-    sys.exit(1)
+    ok = False
+
+try:
+    twig_url = resolve_twig_api_url()
+    response = requests.get(
+        twig_url,
+        headers={
+            "Authorization": "Bearer " + os.environ["TWIG_API_KEY"],
+            "Accept": "application/json",
+        },
+        timeout=20,
+    )
+    print("Twig API authenticated preflight HTTP", response.status_code)
+    if response.status_code != 200:
+        ok = False
+except Exception as exc:
+    print("Twig API preflight error:", type(exc).__name__, str(exc)[:200])
+    ok = False
+
+sys.exit(0 if ok else 1)
 PY
 then
-  log 'ERROR: Groq preflight failed; aborting.'
+  log 'ERROR: Preflight failed; aborting.'
   exit 1
 fi
 
@@ -61,5 +89,5 @@ if [[ "${1:-}" == '--preflight-only' ]]; then
 fi
 
 log 'Daily WOD job starting (fresh Groq vocabulary required).'
-.venv/bin/python -u generate_and_send.py --refresh-vocab
+.venv/bin/python -u src/generate_and_send.py --refresh-vocab
 log 'Daily WOD job completed successfully.'
