@@ -427,6 +427,78 @@ class WecomSendWithXhsTests(unittest.TestCase):
             generate_and_send.generate_and_send(wecom_only=True, day_count=18)
         mock_wecom.assert_called_once_with(fake_video, day_count=18)
 
+    def test_send_video_dry_run_previews_without_network_or_state_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            video = tmp / "stoic_2026_12_30.mp4"
+            video.write_bytes(b"0123456789dryrun")
+            meta_file = tmp / "metadata.json"
+            cache_file = tmp / "vocabulary_cache.json"
+            meta_file.write_text(
+                json.dumps(
+                    {
+                        "word": "stoic",
+                        "date": "2026-12-30",
+                        "definition": "What It Means\nCalm in hardship.",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "headword_excluded": "stoic",
+                        "headword_meaning": "adj. 坚忍的",
+                        "words": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            state_path = tmp / ".publish_state.json"
+            lock_path = tmp / ".publish_state.lock"
+
+            with (
+                mock.patch.object(publish_state, "STATE_PATH", state_path),
+                mock.patch.object(publish_state, "LOCK_PATH", lock_path),
+                mock.patch.dict(
+                    os.environ,
+                    {"WECOM_WEBHOOK_KEY": "", "XHS_DAY_START": "5"},
+                    clear=False,
+                ),
+                mock.patch("requests.post") as mock_post,
+            ):
+                res = send_video.send_video(
+                    video,
+                    metadata_path=meta_file,
+                    vocab_cache_path=cache_file,
+                    dry_run=True,
+                )
+
+            mock_post.assert_not_called()
+            self.assertFalse(state_path.exists())
+            self.assertTrue(res["dry_run"])
+            self.assertFalse(res["already_published"])
+            self.assertEqual(res["xhs_day_count"], 5)
+            self.assertEqual(res["xhs_title"], "📝单词打卡5 Word of the day")
+            self.assertIn("📝 单词打卡 Day 5 | stoic", res["xhs_content"])
+
+    def test_send_video_cli_dry_run_flag(self) -> None:
+        with mock.patch.object(send_video, "send_video") as mock_send:
+            with mock.patch.object(
+                sys,
+                "argv",
+                ["send_video.py", "data/stoic_2026_12_30.mp4", "--dry-run", "--day-count", "9"],
+            ):
+                send_video.main()
+        mock_send.assert_called_once_with(
+            "data/stoic_2026_12_30.mp4",
+            day_count=9,
+            include_xhs=True,
+            dry_run=True,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

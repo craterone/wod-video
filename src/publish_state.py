@@ -73,6 +73,23 @@ def get_next_xhs_day_count(*, default_start: int | None = None) -> int:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def get_published_record(video_path: str | Path, destination: str) -> dict | None:
+    """只读查询指定视频在指定渠道是否已存在发布记录（用于 dry-run 预览）。"""
+    path = Path(video_path).expanduser().resolve()
+    digest = _digest(path)
+    key = f"{destination}:{digest}"
+
+    LOCK_PATH.touch(exist_ok=True)
+    with LOCK_PATH.open("r+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+        try:
+            state = _load_state_unlocked()
+            record = state.get("published", {}).get(key)
+            return dict(record) if isinstance(record, dict) else None
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def _digest(path: Path) -> str:
     """流式计算视频文件的 SHA-256 摘要。"""
     hasher = hashlib.sha256()

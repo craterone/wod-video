@@ -15,7 +15,12 @@ from pathlib import Path
 import requests
 
 from env_loader import load_dotenv
-from publish_state import publish_once, resolve_xhs_day_count_from_state
+from publish_state import (
+    get_next_xhs_day_count,
+    get_published_record,
+    publish_once,
+    resolve_xhs_day_count_from_state,
+)
 from xhs_copy import XhsCopy, build_xhs_copy_for_video
 
 load_dotenv()
@@ -80,9 +85,23 @@ def send_video(
     include_xhs: bool = True,
     metadata_path: Path | None = None,
     vocab_cache_path: Path | None = None,
+    dry_run: bool = False,
 ) -> dict:
-    """Publish the same video (and optional Xiaohongshu title/content) to WeCom at most once."""
+    """Publish the same video (and optional Xiaohongshu title/content) to WeCom at most once.
+
+    当 `dry_run=True` 时，仅校验文件并打印将要发送的视频信息、小红书标题与正文，
+    不调用企业微信接口，也不修改 `.publish_state.json`。
+    """
     path = Path(video_path).expanduser()
+    if dry_run:
+        return _dry_run_send_video(
+            path,
+            day_count=day_count,
+            include_xhs=include_xhs,
+            metadata_path=metadata_path,
+            vocab_cache_path=vocab_cache_path,
+        )
+
     resolved_day: dict[str, int | None] = {"value": None}
 
     def _prepare_state(state: dict) -> None:
@@ -121,6 +140,73 @@ def send_video(
         on_state=_prepare_state if include_xhs else None,
         on_success=_commit_state if include_xhs else None,
     )
+
+
+def _dry_run_send_video(
+    path: Path,
+    *,
+    day_count: int | None = None,
+    include_xhs: bool = True,
+    metadata_path: Path | None = None,
+    vocab_cache_path: Path | None = None,
+) -> dict:
+    """本地预览模式：不发起 WeCom 请求、不写入状态文件，仅打印发送预览内容。"""
+    if not path.is_file():
+        raise FileNotFoundError(f"视频不存在: {path}")
+
+    file_size = path.stat().st_size
+    if not MIN_FILE_SIZE <= file_size <= MAX_FILE_SIZE:
+        raise ValueError("文件大小必须大于 5 字节且不超过 20MB")
+
+    previous = get_published_record(path, "wecom")
+    print("[DRY-RUN] 仅预览，不会调用企业微信接口，也不会更新 .publish_state.json")
+    print(f"[DRY-RUN] 视频文件: {path} ({file_size:,} bytes)")
+    if previous is not None:
+        print(
+            f"[DRY-RUN] 发布状态: 已于 {previous.get('published_at', 'unknown')} 发布过相同视频"
+            "（正式发送将因幂等保护跳过）"
+        )
+    else:
+        print("[DRY-RUN] 发布状态: 未发布")
+
+    result: dict = {
+        "dry_run": True,
+        "video": str(path),
+        "file_size": file_size,
+        "already_published": previous is not None,
+    }
+
+    if include_xhs:
+        resolved_day = (
+            resolve_xhs_day_count_from_state({}, override=day_count)
+            if day_count is not None
+            else get_next_xhs_day_count()
+        )
+        xhs_copy = build_xhs_copy_for_video(
+            path,
+            day_count=resolved_day,
+            metadata_path=metadata_path,
+            vocab_cache_path=vocab_cache_path,
+        )
+        content_bytes = len(xhs_copy.content.encode("utf-8"))
+        print(f"\n[DRY-RUN] 小红书标题 (Title) [Day {xhs_copy.day_count}]:")
+        print(xhs_copy.title)
+        print(
+            f"\n[DRY-RUN] 小红书正文 (Content) "
+            f"({len(xhs_copy.content)} 字符 / {content_bytes} 字节):"
+        )
+        print(xhs_copy.content)
+        result.update(
+            {
+                "xhs_day_count": xhs_copy.day_count,
+                "xhs_title": xhs_copy.title,
+                "xhs_content": xhs_copy.content,
+            }
+        )
+    else:
+        print("[DRY-RUN] 已启用 --no-xhs，跳过小红书标题与正文预览")
+
+    return result
 
 
 def _send_video_once(
@@ -227,11 +313,17 @@ def main() -> None:
         action="store_true",
         help="仅发送视频文件，不附带发送小红书标题和正文",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="仅本地预览将发送的视频信息与小红书标题/正文，不调用企业微信接口也不修改状态文件",
+    )
     args = parser.parse_args()
     send_video(
         args.video,
         day_count=args.day_count,
         include_xhs=not args.no_xhs,
+        dry_run=args.dry_run,
     )
 
 
