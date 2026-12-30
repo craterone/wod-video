@@ -1,3 +1,4 @@
+.DS_Store
 # Python
 .venv/
 __pycache__/
@@ -12,6 +13,7 @@ data/*
 !data/input.png
 !data/bg.png
 !data/Hiragino Sans GB.otf
+!data/NotoSansCJK-Regular.ttc
 !data/1.mp3
 !data/1.m4a
 !data/2.m4a

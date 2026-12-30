@@ -21,9 +21,10 @@
 | `pyproject.toml` | 项目元数据、依赖清单、`package-dir`、`py-modules` 与 `wod-*` CLI 入口配置 |
 | `src/wod_source.py` | **WOD 素材源抽象（`WodSource`）**：包含 `TwigApiSource`（调用 Twig 最新期次接口，校验词头/音频/字幕完整性与重复状态、解析 RSS `xml` 中的 `<link>` 与清洗后的 `<description>`、下载音频）与 `LocalWodSource`（本地离线调试源），并定义 `WodDataMissingError` 与 `DuplicateEpisodeError` |
 | `src/transcript.py` | **词级字幕源抽象（`TranscriptSource`）**：统一输出秒级 `words.json`，提供 `SubtitleJsonTranscriptSource`（支持本地路径或 HTTP(S) URL 下载，原生解析 `data/episode_7151_subtitle.json` 格式的毫秒级分句 token，也兼容 `words.json`） |
-| `src/vocabulary.py` | 调用 Groq API（`openai/gpt-oss-120b`）挑选 10 个难词及中文释义，缓存至 `data/vocabulary_cache.json`，并提供词形归一化与索引/释义映射 |
+| `src/vocabulary.py` | 单次调用 Groq API（`openai/gpt-oss-120b`）同时挑选 10 个难词及当期主词条封面中文释义，缓存至 `data/vocabulary_cache.json`，并提供词形归一化与索引/释义映射 |
 | `src/subtitles.py` | 词级时间戳分句换行、ASS 滚动字幕、双槽位中文释义与底部连续进度条生成 |
-| `src/cards.py` | 开场单词海报（调用 `/workspace/wod/word-day.py`）与结尾 10 词双语复盘卡片绘制 |
+| `src/cards.py` | 开场单词海报（调用仓库内 `src/word-day.py`）与结尾 10 词双语复盘卡片绘制 |
+| `src/word-day.py` | 开场单词海报（封面）渲染器：复用选词阶段的 Groq 主词条释义（独立运行时回退调用 `vocabulary.explain_headword`），读取 `data/input.png` 与仓库内中文字体 |
 | `src/media.py` | FFmpeg / FFprobe 音视频封装（时长探测、音频裁切、各阶段渲染、无损拼接与最终压缩） |
 | `src/build_three_stage.py` | 编排 Stage 0–4 渲染并无损拼接输出 `data/wod_video.mp4`（可作为函数调用，也可作为独立 CLI 运行） |
 | `src/video.py` | 单阶段视频合成入口（`wod-render`）及公共渲染门面 |
@@ -40,7 +41,7 @@
 
 - `data/input.png`：字幕主背景图（Git 追踪）。
 - `data/bg.png`：结尾 10 词总结卡背景图（Git 追踪）。
-- `data/Hiragino Sans GB.otf`：结尾卡片中文字体（Git 追踪）。
+- `data/Hiragino Sans GB.otf`、`data/NotoSansCJK-Regular.ttc`：海报与结尾卡片中文字体（Git 追踪）。
 - `data/1.m4a`、`data/2.m4a`：开场与过场提示音素材（Git 追踪）。
 - `data/` 其余文件（如 `episode.xml`、`metadata.json`、`audio.mp3`、`subtitle_raw.json`、`words.json`、`captions*.ass`、`word_card.png`、中间片段与最终 MP4）均为运行产物，已被 `.gitignore` 忽略。
 
@@ -83,8 +84,8 @@
 修改代码前需注意以下生产环境约定（宿主路径为 `/workspace/wod-video`）：
 
 1. **FFmpeg / FFprobe**：系统需安装支持 `libass` 滤镜的 `ffmpeg`（可通过 `ffmpeg -filters | grep ass` 确认）及 `ffprobe`。
-2. **外部兄弟目录 `/workspace/wod`**：
-   - `cards.py` 的 `generate_word_poster()` 会动态加载 `/workspace/wod/word-day.py` 及 `/workspace/wod/input.png` 生成开场单词海报。
+2. **内置开场单词海报渲染**：
+   - `cards.py` 的 `generate_word_poster()` 直接加载仓库内的 `src/word-day.py` 及 `data/input.png` 生成开场单词海报，不再依赖外部兄弟目录 `/workspace/wod`。
 3. **字体路径**：
    - 字幕 ASS 使用 `Liberation Sans` 与 `Noto Sans CJK SC`。
    - `generate_vocabulary_end_card()` 优先使用 `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf` 与仓库内 `data/Hiragino Sans GB.otf`。

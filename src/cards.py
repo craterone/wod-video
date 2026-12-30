@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
-import sys
 from pathlib import Path
+from types import ModuleType
+
+from vocabulary import get_cached_headword_meaning
 
 ROOT = Path(__file__).resolve().parent.parent
+SRC = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 WORD_CARD = DATA / "word_card.png"
-WOD_SOURCE_DIR = Path("/workspace/wod")
+WORD_DAY_SCRIPT = SRC / "word-day.py"
+WORD_CARD_BG = DATA / "input.png"
+# 保留旧导出名以兼容既有引用，指向本仓库内包含 word-day.py 的目录
+WOD_SOURCE_DIR = SRC
 
 DEFAULT_EN_FONT_CANDIDATES = (
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -18,6 +23,20 @@ DEFAULT_EN_FONT_CANDIDATES = (
     Path("/System/Library/Fonts/Helvetica.ttc"),
 )
 DEFAULT_ZH_FONT_PATH = DATA / "Hiragino Sans GB.otf"
+
+
+def load_word_day_module(script_path: Path | None = None) -> ModuleType:
+    """动态加载仓库内的 src/word-day.py 模块（文件名含连字符无法直接 import）。"""
+    generator_path = Path(script_path) if script_path is not None else WORD_DAY_SCRIPT
+    if not generator_path.is_file():
+        raise FileNotFoundError(f"WOD poster generator not found: {generator_path}")
+
+    spec = importlib.util.spec_from_file_location("wod_word_day_module", generator_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load WOD poster generator: {generator_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _resolve_english_font() -> Path:
@@ -37,56 +56,69 @@ def generate_word_poster(
     *,
     word: str | None = None,
     metadata_path: Path | None = None,
+    background_path: Path | None = None,
+    meaning: str | None = None,
+    definition: str | None = None,
 ) -> Path:
-    """调用外部兄弟目录 /workspace/wod/word-day.py 绘制开场单词海报。"""
-    generator_path = WOD_SOURCE_DIR / "word-day.py"
-    background_path = WOD_SOURCE_DIR / "input.png"
+    """调用仓库内的 src/word-day.py 与 data/input.png 绘制开场单词海报。"""
+    resolved_output = Path(output_path)
+    resolved_background = Path(background_path) if background_path is not None else WORD_CARD_BG
     resolved_metadata_path = metadata_path or (DATA / "metadata.json")
 
-    if not generator_path.exists():
-        raise FileNotFoundError(f"WOD poster generator not found: {generator_path}")
-    if not background_path.exists():
-        raise FileNotFoundError(f"WOD poster background not found: {background_path}")
+    if not WORD_DAY_SCRIPT.is_file():
+        raise FileNotFoundError(f"WOD poster generator not found: {WORD_DAY_SCRIPT}")
+    if not resolved_background.is_file():
+        raise FileNotFoundError(f"WOD poster background not found: {resolved_background}")
+
+    metadata: dict = {}
+    if resolved_metadata_path.is_file():
+        loaded = json.loads(resolved_metadata_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            metadata = loaded
 
     target_word = (word or "").strip()
-    if not target_word and resolved_metadata_path.is_file():
-        metadata = json.loads(resolved_metadata_path.read_text(encoding="utf-8"))
-        target_word = str(metadata.get("word", "")).strip()
+    meta_word = str(metadata.get("word", "")).strip()
+    if not target_word:
+        target_word = meta_word
 
     if not target_word:
         raise RuntimeError("Cannot generate WOD poster: headword is missing.")
 
-    source_dir = str(WOD_SOURCE_DIR)
-    if source_dir not in sys.path:
-        sys.path.insert(0, source_dir)
+    resolved_definition = definition
+    if resolved_definition is None and meta_word and meta_word.casefold() == target_word.casefold():
+        resolved_definition = str(
+            metadata.get("definition") or metadata.get("description") or ""
+        ).strip()
 
-    spec = importlib.util.spec_from_file_location("wod_word_day_module", generator_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load WOD poster generator: {generator_path}")
-    module = importlib.util.module_from_spec(spec)
+    resolved_meaning = meaning
+    if resolved_meaning is None:
+        cached_meaning = get_cached_headword_meaning(target_word)
+        if cached_meaning:
+            resolved_meaning = cached_meaning
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    previous_cwd = Path.cwd()
-    try:
-        # /workspace/wod/word-day.py 内部相对路径读取 ./fonts
-        os.chdir(WOD_SOURCE_DIR)
-        spec.loader.exec_module(module)
-        result = module.generate_word_card(
-            target_word=target_word,
-            output_path=str(output_path),
-            bg_image_path=str(background_path),
-        )
-    finally:
-        os.chdir(previous_cwd)
+    module = load_word_day_module(WORD_DAY_SCRIPT)
+    resolved_output.parent.mkdir(parents=True, exist_ok=True)
 
-    if not output_path.exists() or output_path.stat().st_size == 0:
-        raise RuntimeError(f"WOD poster generation failed: {output_path}")
+    kwargs = {
+        "target_word": target_word,
+        "output_path": str(resolved_output),
+        "bg_image_path": str(resolved_background),
+    }
+    if resolved_meaning is not None:
+        kwargs["meaning"] = resolved_meaning
+    if resolved_definition:
+        kwargs["definition"] = resolved_definition
+
+    result = module.generate_word_card(**kwargs)
+
+    if not resolved_output.exists() or resolved_output.stat().st_size == 0:
+        raise RuntimeError(f"WOD poster generation failed: {resolved_output}")
 
     print(
         f"[Poster] word={result.get('word', target_word)}, "
-        f"meaning={result.get('meaning', '')}, output={output_path}"
+        f"meaning={result.get('meaning', '')}, output={resolved_output}"
     )
-    return output_path
+    return resolved_output
 
 
 def generate_vocabulary_end_card(

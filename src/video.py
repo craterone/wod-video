@@ -27,7 +27,7 @@ from subtitles import (
     write_ass,
 )
 from transcript import WORDS_JSON, SubtitleJsonTranscriptSource
-from vocabulary import select_vocabulary, vocabulary_word_indices
+from vocabulary import select_vocabulary_with_headword, vocabulary_word_indices
 from wod_source import load_episode_metadata
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,24 +98,34 @@ def make_video(
         metadata = load_episode_metadata(DATA / "metadata.json")
         resolved_headword = str(metadata.get("word", "")).strip()
 
-    if poster_path is None and poster_duration > 0:
-        poster_path = generate_word_poster(word=resolved_headword)
-    if poster_path is not None and not poster_path.exists():
-        raise FileNotFoundError(f"WOD poster missing: {poster_path}")
-
-    audio_duration = probe_duration(audio)
-
-    # 若上游（如 build_three_stage.py）已传入挖空词索引，直接复用避免重复选词
+    # 若上游（如 build_three_stage.py）未传入挖空词索引，单次 Groq 请求同时拿齐选词与主词条释义
+    headword_meaning = ""
     if masked_indices is None:
-        vocab = select_vocabulary(words, resolved_headword, refresh=vocabulary_refresh)
+        vocab, headword_meaning = select_vocabulary_with_headword(
+            words,
+            resolved_headword,
+            refresh=vocabulary_refresh,
+        )
         masked_indices = vocabulary_word_indices(words, vocab)
         if len(masked_indices) < 10:
             raise RuntimeError(
                 f"Only {len(masked_indices)} selected word occurrences could be mapped to subtitle timestamps."
             )
+        if resolved_headword and headword_meaning:
+            print(f"[Vocabulary] Headword meaning: {resolved_headword} | {headword_meaning}")
         print("[Vocabulary] Omitting selected words from captions:")
         for item in vocab:
             print(f"  {item['lemma']} | {item['text']} | {item['zh_meaning']}")
+
+    if poster_path is None and poster_duration > 0:
+        poster_path = generate_word_poster(
+            word=resolved_headword,
+            meaning=headword_meaning or None,
+        )
+    if poster_path is not None and not poster_path.exists():
+        raise FileNotFoundError(f"WOD poster missing: {poster_path}")
+
+    audio_duration = probe_duration(audio)
 
     write_ass(
         words,

@@ -15,7 +15,11 @@ from media import (
 from subtitles import shift_words, write_ass
 from transcript import SubtitleJsonTranscriptSource, load_transcript
 from video import make_video
-from vocabulary import build_word_meanings, select_vocabulary, vocabulary_word_indices
+from vocabulary import (
+    build_word_meanings,
+    select_vocabulary_with_headword,
+    vocabulary_word_indices,
+)
 from wod_source import load_episode_metadata
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,9 +58,15 @@ def build_three_stage_video(
         metadata = load_episode_metadata(work_dir / "metadata.json")
         headword = str(metadata.get("word", "")).strip()
 
-    # Stage 0：AI 精选 10 个难词与中文释义，并映射到词级索引
-    print("[Stage 0] AI selects ten vocabulary words and supplies Chinese meanings")
-    vocab = select_vocabulary(words, headword, refresh=refresh_vocab)
+    # Stage 0：单次 Groq 请求同时精选 10 个难词与当期主词条封面释义，并映射到词级索引
+    print("[Stage 0] AI selects ten vocabulary words and supplies Chinese meanings (including headword)")
+    vocab, headword_meaning = select_vocabulary_with_headword(
+        words,
+        headword,
+        refresh=refresh_vocab,
+    )
+    if headword:
+        print(f"Headword meaning: {headword} — {headword_meaning}")
     print("AI selected words and initial meanings:")
     for item in vocab:
         print(f"  {item['text']} — {item['zh_meaning']}")
@@ -66,12 +76,13 @@ def build_three_stage_video(
         raise RuntimeError(f"Only {len(indices)} selected word occurrences mapped")
     meanings = build_word_meanings(words, vocab)
 
-    # Stage 0.5：生成开场单词海报（供 Stage 1 与 Stage 2 复用）
+    # Stage 0.5：生成开场单词海报（直接复用 Stage 0 返回的主词条释义，不再重复请求 Groq）
     print("[Stage 0.5] Generate word card after vocabulary selection")
     generate_word_poster(
         word_card,
         word=headword,
         metadata_path=work_dir / "metadata.json",
+        meaning=headword_meaning or None,
     )
 
     first_word_start = min(float(w["start"]) for w in words)
