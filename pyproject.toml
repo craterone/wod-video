@@ -40,4 +40,5 @@ py-modules = [
     "video",
     "vocabulary",
     "wod_source",
+    "xhs_copy",
 ]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload an MP4 file or send alert messages to a WeCom group bot.
+"""Upload an MP4 file, send Xiaohongshu copy, or send alert messages to a WeCom group bot.
 
 Configure the bot key without putting its secret in source control:
     export WECOM_WEBHOOK_KEY='your-wecom-bot-key'
@@ -15,7 +15,8 @@ from pathlib import Path
 import requests
 
 from env_loader import load_dotenv
-from publish_state import publish_once
+from publish_state import publish_once, resolve_xhs_day_count_from_state
+from xhs_copy import XhsCopy, build_xhs_copy_for_video
 
 load_dotenv()
 
@@ -37,7 +38,7 @@ def _resolve_wecom_key(webhook_key: str | None = None) -> str:
 
 
 def send_text(content: str, webhook_key: str | None = None) -> dict:
-    """向企业微信群机器人发送纯文本消息（用于异常/重复/缺失告警通知）。"""
+    """向企业微信群机器人发送纯文本消息（用于小红书文案与异常/重复/缺失告警通知）。"""
     key = _resolve_wecom_key(webhook_key)
     message = str(content or "").strip()
     if not message:
@@ -71,13 +72,66 @@ def notify_wecom_error(title: str, detail: str, webhook_key: str | None = None) 
         return False
 
 
-def send_video(video_path: str | Path, webhook_key: str | None = None) -> dict:
-    """Publish the same video to WeCom at most once."""
+def send_video(
+    video_path: str | Path,
+    webhook_key: str | None = None,
+    *,
+    day_count: int | None = None,
+    include_xhs: bool = True,
+    metadata_path: Path | None = None,
+    vocab_cache_path: Path | None = None,
+) -> dict:
+    """Publish the same video (and optional Xiaohongshu title/content) to WeCom at most once."""
     path = Path(video_path).expanduser()
-    return publish_once(path, "wecom", lambda: _send_video_once(path, webhook_key))
+    resolved_day: dict[str, int | None] = {"value": None}
+
+    def _prepare_state(state: dict) -> None:
+        if include_xhs:
+            resolved_day["value"] = resolve_xhs_day_count_from_state(
+                state,
+                override=day_count,
+            )
+
+    def _commit_state(state: dict, _result: dict) -> None:
+        used_day = resolved_day["value"]
+        if include_xhs and used_day is not None:
+            state["xhs_day_count"] = used_day + 1
+            published = state.get("published")
+            if isinstance(published, dict):
+                for pub_key, entry in published.items():
+                    if (
+                        pub_key.startswith("wecom:")
+                        and isinstance(entry, dict)
+                        and entry.get("video") == path.name
+                        and "xhs_day_count" not in entry
+                    ):
+                        entry["xhs_day_count"] = used_day
+
+    return publish_once(
+        path,
+        "wecom",
+        lambda: _send_video_once(
+            path,
+            webhook_key,
+            day_count=resolved_day["value"],
+            include_xhs=include_xhs,
+            metadata_path=metadata_path,
+            vocab_cache_path=vocab_cache_path,
+        ),
+        on_state=_prepare_state if include_xhs else None,
+        on_success=_commit_state if include_xhs else None,
+    )
 
 
-def _send_video_once(path: Path, webhook_key: str | None = None) -> dict:
+def _send_video_once(
+    path: Path,
+    webhook_key: str | None = None,
+    *,
+    day_count: int | None = None,
+    include_xhs: bool = True,
+    metadata_path: Path | None = None,
+    vocab_cache_path: Path | None = None,
+) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"视频不存在: {path}")
 
@@ -87,8 +141,19 @@ def _send_video_once(path: Path, webhook_key: str | None = None) -> dict:
 
     key = _resolve_wecom_key(webhook_key)
 
+    xhs_copy: XhsCopy | None = None
+    if include_xhs:
+        resolved_day = day_count if day_count is not None else 1
+        xhs_copy = build_xhs_copy_for_video(
+            path,
+            day_count=resolved_day,
+            metadata_path=metadata_path,
+            vocab_cache_path=vocab_cache_path,
+        )
+
+    total_steps = 4 if xhs_copy is not None else 2
     filename = path.name
-    print(f"[1/2] 正在上传视频: {filename} ({file_size:,} bytes)")
+    print(f"[1/{total_steps}] 正在上传视频: {filename} ({file_size:,} bytes)")
 
     with path.open("rb") as media_file:
         response = requests.post(
@@ -107,7 +172,7 @@ def _send_video_once(path: Path, webhook_key: str | None = None) -> dict:
         raise RuntimeError(f"上传响应缺少 media_id: {result}")
     print(f"上传成功，media_id: {media_id}")
 
-    print("[2/2] 正在发送到微信群...")
+    print(f"[2/{total_steps}] 正在发送视频到微信群...")
     response = requests.post(
         SEND_URL,
         params={"key": key},
@@ -118,21 +183,56 @@ def _send_video_once(path: Path, webhook_key: str | None = None) -> dict:
     result = response.json()
     if result.get("errcode") != 0:
         raise RuntimeError(f"发送失败: {result}")
+    print("视频发送成功！")
+
+    if xhs_copy is not None:
+        print(f"[3/{total_steps}] 正在发送小红书标题 (Title) (Day {xhs_copy.day_count})...")
+        send_text(xhs_copy.title, webhook_key=key)
+        print(f"小红书标题发送成功: {xhs_copy.title}")
+
+        print(
+            f"[4/{total_steps}] 正在发送小红书正文 (Content) "
+            f"({len(xhs_copy.content)} 字符)..."
+        )
+        send_text(xhs_copy.content, webhook_key=key)
+        print("小红书正文发送成功！")
+
+        result = {
+            **result,
+            "xhs_day_count": xhs_copy.day_count,
+            "xhs_title": xhs_copy.title,
+            "xhs_content": xhs_copy.content,
+        }
 
     print("发送成功！")
     return result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="上传 MP4 并发送到企业微信群机器人")
+    parser = argparse.ArgumentParser(description="上传 MP4 并发送到企业微信群机器人（附带小红书标题与正文）")
     parser.add_argument(
         "video",
         nargs="?",
         default="data/wod_video_small.mp4",
         help="视频路径（默认: data/wod_video_small.mp4）",
     )
+    parser.add_argument(
+        "--day-count",
+        type=int,
+        default=None,
+        help="手动指定本次小红书打卡天数（默认自动从 .publish_state.json 递增，可通过 XHS_DAY_START 设置起始值）",
+    )
+    parser.add_argument(
+        "--no-xhs",
+        action="store_true",
+        help="仅发送视频文件，不附带发送小红书标题和正文",
+    )
     args = parser.parse_args()
-    send_video(args.video)
+    send_video(
+        args.video,
+        day_count=args.day_count,
+        include_xhs=not args.no_xhs,
+    )
 
 
 if __name__ == "__main__":

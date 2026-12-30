@@ -31,8 +31,9 @@
 | `src/video.py` | 单阶段视频合成入口（`wod-render`）及公共渲染门面 |
 | `src/main.py` | 独立拉取 CLI（`wod-fetch`），通过 `TwigApiSource` 与 `SubtitleJsonTranscriptSource` 拉取最新音频、XML、元数据与词级字幕 |
 | `src/run.py` | 四阶段生成流水线：拉取 Twig 最新期次并防重/防缺失校验 → 标准化词级字幕 → 三阶段视频编排 → 二次压缩输出 `data/<word>_YYYY_MM_DD.mp4` 并登记已生成期次；重复或缺失时报错并通过企业微信告警 |
-| `src/publish_state.py` | 基于 `fcntl.flock` 文件锁维护 `.publish_state.json`，提供期次防重复生成记录（`generated`）与视频 SHA-256 分渠道幂等发布保护（`published`） |
-| `src/send_video.py` | 上传 MP4（≤20MB）并推送至企业微信群机器人，同时提供 `send_text()` / `notify_wecom_error()` 发送文本告警通知 |
+| `src/publish_state.py` | 基于 `fcntl.flock` 文件锁维护 `.publish_state.json`，提供期次防重复生成记录（`generated`）、视频 SHA-256 分渠道幂等发布保护（`published`）与小红书打卡天数持久计数（`xhs_day_count`） |
+| `src/xhs_copy.py` | 参考 `../wod` 模板生成「小红书标题 (Title)」与「小红书正文 (Content)」（含 1000 字符与企业微信字节上限三级降级、RSS 简介拆段与主词条中文释义读取） |
+| `src/send_video.py` | 上传 MP4（≤20MB）并推送至企业微信群机器人，随后分两条纯文本发送小红书标题与正文；同时提供 `send_text()` / `notify_wecom_error()` 发送文本告警通知 |
 | `src/upload_bilibili.py` | 从 `data/word_card.png` 裁切 4:3 封面，从 `metadata.json` 提取来源链接与清洗后的 `description` 简介并投稿 Bilibili 及加入合集 |
 | `src/generate_and_send.py` | 完整执行“生成视频 + 发布企业微信 + 投稿 Bilibili”（两个发布目标互相独立，任一失败最终返回非零退出码；支持 `--wecom-only` 或 `WECOM_ONLY=true` 仅发送到企业微信） |
 | `install.sh` | 创建 `.venv` 并通过 `pip install -e .` 安装 `pyproject.toml` 定义的依赖 |
@@ -100,6 +101,7 @@
    - `WECOM_WEBHOOK_KEY`：企业微信群机器人 key（仅填写 key，用于视频发布与重复/缺失告警通知）。
    - `YT_CRATER_ONE`：Bilibili 上传代理接口（`https://yt.crater.one/api/bilibili/upload`）的 Bearer Token（使用 `--wecom-only` 时可不填）。
    - `WECOM_ONLY`：可选布尔值（`true`/`1`），开启时默认仅发送企业微信。
+   - `XHS_DAY_START`：可选正整数（默认 `1`），企业微信附带小红书打卡文案的起始天数（持久化保存在 `.publish_state.json` 中自动递增，也支持 `--day-count` 临时覆盖）。
 5. **网络与代理**：`cron_daily.sh` 显式配置了本地代理（`127.0.0.1:3128`、`socks5h://127.0.0.1:1080`）与系统 CA 证书路径 `/etc/ssl/certs/ca-certificates.crt`。
 
 ## 幂等保护与安全规范

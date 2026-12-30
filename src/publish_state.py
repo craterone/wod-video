@@ -14,7 +14,63 @@ from typing import Callable, TypeVar
 ROOT = Path(__file__).resolve().parent.parent
 STATE_PATH = ROOT / ".publish_state.json"
 LOCK_PATH = ROOT / ".publish_state.lock"
+XHS_DAY_START_ENV = "XHS_DAY_START"
+DEFAULT_XHS_DAY_START = 1
 T = TypeVar("T")
+
+
+def _parse_positive_int(value: object, *, name: str) -> int:
+    """将输入解析为正整数，非法值抛出 ValueError。"""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须为正整数，收到布尔值: {value!r}")
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 必须为正整数，收到: {value!r}") from exc
+    if parsed < 1:
+        raise ValueError(f"{name} 必须大于等于 1，收到: {parsed}")
+    return parsed
+
+
+def resolve_xhs_day_start(default: int = DEFAULT_XHS_DAY_START) -> int:
+    """解析小红书打卡起始天数（优先环境变量 XHS_DAY_START，未设置时返回默认值）。"""
+    raw = os.environ.get(XHS_DAY_START_ENV, "").strip()
+    if not raw:
+        return _parse_positive_int(default, name="default")
+    return _parse_positive_int(raw, name=XHS_DAY_START_ENV)
+
+
+def resolve_xhs_day_count_from_state(
+    state: dict,
+    *,
+    override: int | None = None,
+    default_start: int | None = None,
+) -> int:
+    """结合状态文件、起始天数配置与显式覆盖值计算本次小红书打卡天数。"""
+    if override is not None:
+        return _parse_positive_int(override, name="day_count")
+
+    start = (
+        _parse_positive_int(default_start, name="default_start")
+        if default_start is not None
+        else resolve_xhs_day_start()
+    )
+    stored = state.get("xhs_day_count")
+    if isinstance(stored, int) and not isinstance(stored, bool) and stored >= 1:
+        return max(stored, start)
+    return start
+
+
+def get_next_xhs_day_count(*, default_start: int | None = None) -> int:
+    """在共享锁保护下查询下一次发送将使用的小红书打卡天数。"""
+    LOCK_PATH.touch(exist_ok=True)
+    with LOCK_PATH.open("r+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+        try:
+            state = _load_state_unlocked()
+            return resolve_xhs_day_count_from_state(state, default_start=default_start)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def _digest(path: Path) -> str:
@@ -118,10 +174,18 @@ def record_generated_episode(
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def publish_once(video_path: str | Path, destination: str, action: Callable[[], T]) -> T | dict:
+def publish_once(
+    video_path: str | Path,
+    destination: str,
+    action: Callable[[], T],
+    *,
+    on_state: Callable[[dict], None] | None = None,
+    on_success: Callable[[dict, T], None] | None = None,
+) -> T | dict:
     """保证同一视频内容在同一发布渠道最多成功执行一次。
 
     文件锁覆盖远端请求与状态写回，防止并发进程对同一视频重复发布。
+    可通过可选回调 `on_state` / `on_success` 在同一次持锁事务中读取或更新扩展状态字段。
     """
     path = Path(video_path).expanduser().resolve()
     digest = _digest(path)
@@ -138,12 +202,17 @@ def publish_once(video_path: str | Path, destination: str, action: Callable[[], 
                 print(f"[{destination}] 已发布过相同视频，跳过重复发布。")
                 return {"success": True, "skipped": True, "previous": info}
 
+            if on_state is not None:
+                on_state(state)
+
             result = action()
             published[key] = {
                 "video": path.name,
                 "sha256": digest,
                 "published_at": datetime.now().astimezone().isoformat(),
             }
+            if on_success is not None:
+                on_success(state, result)
             _save_state_unlocked(state)
             return result
         finally:

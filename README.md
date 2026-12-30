@@ -50,7 +50,7 @@ crontab -l
 2. 加载 `.cron_env` 中的运行时密钥，并配置 HTTP/SOCKS 代理与系统 CA 证书路径。
 3. 校验 `GROQ_API_KEY` 与 `TWIG_API_KEY`，并对 Groq `/models` 与 Twig 接口做连通性预检；预检失败则中止后续流程。
 4. 执行 `src/generate_and_send.py --refresh-vocab`，从 Twig 拉取最新一期并生成视频（强制请求新的 10 词精选结果）。
-5. 将生成的 MP4 推送至企业微信群机器人。
+5. 将生成的 MP4 推送至企业微信群机器人，并随后分两条纯文本发送「小红书标题 (Title)」与「小红书正文 (Content)」（方便在微信中长按整条一键复制发布）。
 6. 裁切 4:3 封面并将视频投稿至 Bilibili 并加入指定合集。
 
 Bilibili 投稿配置：
@@ -71,6 +71,7 @@ Bilibili 投稿配置：
 
 - `generated`：按期次唯一键记录已生成的 episode，防止重复生成（重复即报错并发送微信告警）。
 - `published`：按渠道记录视频 SHA-256，防止并发或重试造成重复推送。
+- `xhs_day_count`：记录下一次企业微信小红书打卡文案的天数（默认从 1 开始，支持通过 `XHS_DAY_START` 环境变量或 `--day-count` 覆盖），每次企业微信发送成功后自动递增。
 
 该状态文件被 Git 忽略，请在宿主机重启间保留。
 
@@ -86,6 +87,7 @@ Bilibili 投稿配置：
 | `WECOM_WEBHOOK_KEY` | 企业微信群机器人 key（仅填写 key，用于视频推送与重复/缺失告警） |
 | `YT_CRATER_ONE` | Bilibili 上传代理接口 Bearer Token（开启 `--wecom-only` 时可不填） |
 | `WECOM_ONLY` | 可选，设为 `true` 或 `1` 时默认仅发送企业微信，跳过 Bilibili 投稿 |
+| `XHS_DAY_START` | 可选，企业微信附带小红书打卡文案的起始天数（正整数，默认 `1`，发送成功后自动持久化递增） |
 
 生产环境代理约定：
 

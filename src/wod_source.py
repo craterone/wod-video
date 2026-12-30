@@ -180,7 +180,7 @@ def _clean_html_description(html_fragment: str) -> str:
     soup = BeautifulSoup(raw, "html.parser")
     for br in soup.find_all("br"):
         br.replace_with("\n")
-    for block in soup.find_all(["p", "div", "li"]):
+    for block in soup.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
         block.append("\n")
 
     text = soup.get_text()

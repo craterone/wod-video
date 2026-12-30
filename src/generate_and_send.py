@@ -28,6 +28,7 @@ def generate_and_send(
     allow_duplicate: bool = False,
     notify_on_error: bool = True,
     wecom_only: bool = False,
+    day_count: int | None = None,
 ) -> Path:
     """生成视频并按配置发布到企业微信（默认同时投稿 Bilibili，wecom_only=True 时仅发送企业微信）。"""
     video_path = run(
@@ -47,7 +48,10 @@ def generate_and_send(
     failures: list[str] = []
     print("\n========== SENDING TO WECOM ==========")
     try:
-        send_video(video_path)
+        if day_count is not None:
+            send_video(video_path, day_count=day_count)
+        else:
+            send_video(video_path)
         print("WeCom delivery succeeded.")
     except Exception as exc:
         failures.append(f"WeCom: {type(exc).__name__}: {exc}")
@@ -115,6 +119,12 @@ def main() -> None:
         help="仅发送到企业微信，跳过 Bilibili 投稿（也可通过环境变量 WECOM_ONLY=true 开启）",
     )
     parser.add_argument(
+        "--day-count",
+        type=int,
+        default=None,
+        help="可选：手动指定本次企业微信附带的小红书打卡天数（默认自动递增）",
+    )
+    parser.add_argument(
         "--skip-fetch",
         action="store_true",
         help="跳过 Twig API 请求，使用本地已准备的音频与元数据",
@@ -139,6 +149,7 @@ def main() -> None:
         allow_duplicate=args.allow_duplicate,
         notify_on_error=not args.no_wecom_alert,
         wecom_only=wecom_only,
+        day_count=args.day_count,
     )
 
 
