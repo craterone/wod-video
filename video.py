@@ -1,7 +1,7 @@
-"""单阶段视频合成入口与向后兼容接口门面。
+"""单阶段视频合成入口与公共渲染门面。
 
-底层实现已拆分至独立模块：
-- `transcript.py`：Whisper 转录与外部字幕 JSON 加载
+底层实现分布在独立模块中：
+- `transcript.py`：外部字幕 JSON 加载与标准化
 - `subtitles.py`：ASS 滚动字幕、释义槽位与底部进度条
 - `cards.py`：开场单词海报与结尾 10 词复盘卡片
 - `media.py`：FFmpeg / FFprobe 音视频渲染封装
@@ -26,12 +26,7 @@ from subtitles import (
     split_segments,
     write_ass,
 )
-from transcript import (
-    WORDS_JSON,
-    SubtitleJsonTranscriptSource,
-    WhisperTranscriptSource,
-    whisper_transcribe,
-)
+from transcript import WORDS_JSON, SubtitleJsonTranscriptSource
 from vocabulary import select_vocabulary, vocabulary_word_indices
 from wod_source import load_episode_metadata
 
@@ -60,7 +55,6 @@ __all__ = [
     "generate_word_poster",
     "make_video",
     "split_segments",
-    "whisper_transcribe",
     "write_ass",
 ]
 
@@ -147,16 +141,11 @@ def make_video(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="从音频或字幕 JSON 渲染单阶段 WOD 视频。")
-    parser.add_argument(
-        "--model",
-        default="medium",
-        help="OpenAI Whisper 模型：tiny/base/small/medium/large",
-    )
+    parser = argparse.ArgumentParser(description="从字幕 JSON 与音频渲染单阶段 WOD 视频。")
     parser.add_argument(
         "--subtitle-json",
-        default=None,
-        help="外部字幕 JSON（本地路径或 URL，提供后将跳过 Whisper 转录）",
+        default=str(WORDS_JSON),
+        help="字幕 JSON 路径或 URL（默认: data/words.json，兼容 episode_*_subtitle.json）",
     )
     parser.add_argument("--background", type=Path, default=BACKGROUND)
     parser.add_argument("--audio", type=Path, default=AUDIO)
@@ -164,11 +153,7 @@ def main() -> None:
     parser.add_argument("--refresh-vocab", action="store_true", help="强制 Groq 重新挑选 10 个词汇")
     args = parser.parse_args()
 
-    if args.subtitle_json:
-        transcript = SubtitleJsonTranscriptSource(args.subtitle_json).load()
-    else:
-        transcript = WhisperTranscriptSource(args.model).load(audio_path=args.audio)
-
+    transcript = SubtitleJsonTranscriptSource(args.subtitle_json).load()
     print("[Transcript]", transcript.text)
     for word in transcript.words:
         print(f'{word["start"]:7.3f} --> {word["end"]:7.3f}  {word["word"]}')

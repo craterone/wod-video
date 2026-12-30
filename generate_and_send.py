@@ -1,30 +1,24 @@
 #!/usr/bin/env python3
-"""一键生成 Merriam-Webster WOD 视频，并依次发布到企业微信与 Bilibili。"""
+"""一键从 Twig 接口生成 Merriam-Webster WOD 视频，并依次发布到企业微信与 Bilibili。"""
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
 
-from run import DEFAULT_WOD_URL, run
+from run import run
 from send_video import send_video
 from upload_bilibili import upload as upload_bilibili
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="生成 WOD 学习视频，并独立发布到企业微信与 Bilibili。"
+        description="从 Twig 接口生成 WOD 学习视频，并独立发布到企业微信与 Bilibili。"
     )
     parser.add_argument(
-        "--wod-url",
-        default=DEFAULT_WOD_URL,
-        help="Merriam-Webster Word of the Day 页面 URL",
-    )
-    parser.add_argument(
-        "--model",
-        default="small",
-        choices=["tiny", "base", "small", "medium", "large"],
-        help="未指定 --subtitle-json 时使用的 Whisper 模型",
+        "--api-url",
+        default=None,
+        help="覆盖环境变量 TWIG_API_URL 的接口地址",
     )
     parser.add_argument(
         "--refresh-vocab",
@@ -34,18 +28,28 @@ def main() -> None:
     parser.add_argument(
         "--subtitle-json",
         default=None,
-        help="外部字幕 JSON 路径或 URL（指定后跳过 Whisper 转录）",
+        help="覆盖接口返回的字幕地址，直接指定外部字幕 JSON 路径或 URL",
     )
     parser.add_argument(
         "--subtitle-time-unit",
         default="ms",
         choices=["ms", "s"],
-        help="外部段式字幕 JSON 的时间戳单位（默认 ms）",
+        help="段式字幕 JSON 的时间戳单位（默认 ms）",
+    )
+    parser.add_argument(
+        "--allow-duplicate",
+        action="store_true",
+        help="允许重新生成已记录过的期次（默认重复即报错并微信通知）",
+    )
+    parser.add_argument(
+        "--no-wecom-alert",
+        action="store_true",
+        help="发生重复或缺失错误时不发送企业微信告警（仅用于本地调试）",
     )
     parser.add_argument(
         "--skip-fetch",
         action="store_true",
-        help="跳过 WOD 网页抓取，使用本地已准备的音频与元数据",
+        help="跳过 Twig API 请求，使用本地已准备的音频与元数据",
     )
     parser.add_argument("--audio", type=Path, default=None, help="配合 --skip-fetch 指定音频路径")
     parser.add_argument("--metadata", type=Path, default=None, help="配合 --skip-fetch 指定 metadata.json 路径")
@@ -54,9 +58,8 @@ def main() -> None:
     args = parser.parse_args()
 
     video_path = run(
-        model=args.model,
         refresh_vocab=args.refresh_vocab,
-        wod_url=args.wod_url,
+        api_url=args.api_url,
         subtitle_json=args.subtitle_json,
         subtitle_time_unit=args.subtitle_time_unit,
         skip_fetch=args.skip_fetch,
@@ -64,6 +67,8 @@ def main() -> None:
         metadata_path=args.metadata,
         word=args.word,
         wod_date=args.date,
+        allow_duplicate=args.allow_duplicate,
+        notify_on_error=not args.no_wecom_alert,
     )
 
     failures: list[str] = []

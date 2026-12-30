@@ -37,13 +37,11 @@ def generate_word_poster(
     *,
     word: str | None = None,
     metadata_path: Path | None = None,
-    html_path: Path | None = None,
 ) -> Path:
     """调用外部兄弟目录 /workspace/wod/word-day.py 绘制开场单词海报。"""
     generator_path = WOD_SOURCE_DIR / "word-day.py"
     background_path = WOD_SOURCE_DIR / "input.png"
     resolved_metadata_path = metadata_path or (DATA / "metadata.json")
-    resolved_html_path = html_path or (DATA / "word_of_the_day.html")
 
     if not generator_path.exists():
         raise FileNotFoundError(f"WOD poster generator not found: {generator_path}")
@@ -54,17 +52,6 @@ def generate_word_poster(
     if not target_word and resolved_metadata_path.is_file():
         metadata = json.loads(resolved_metadata_path.read_text(encoding="utf-8"))
         target_word = str(metadata.get("word", "")).strip()
-
-    # 若本地仍存在缓存页面，沿用原逻辑从 HTML 解析原始大小写词头以提高词典匹配率；
-    # 解耦掉网页抓取后无 HTML 文件时，直接使用传入的 word / metadata.json 即可。
-    if resolved_html_path.is_file():
-        source_dir_for_parser = str(WOD_SOURCE_DIR)
-        if source_dir_for_parser not in sys.path:
-            sys.path.insert(0, source_dir_for_parser)
-        from get_content import parse_html_content
-
-        parsed = parse_html_content(resolved_html_path.read_text(encoding="utf-8"))
-        target_word = str(parsed.get("word", "")).strip() or target_word
 
     if not target_word:
         raise RuntimeError("Cannot generate WOD poster: headword is missing.")

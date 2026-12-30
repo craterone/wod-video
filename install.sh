@@ -10,4 +10,4 @@ fi
 
 "$VENV/bin/python" -m pip install --upgrade pip
 "$VENV/bin/python" -m pip install --no-cache-dir -e .
-"$VENV/bin/python" -c 'import torch, whisper; print("torch", torch.__version__); print("OpenAI Whisper import OK")'
+"$VENV/bin/python" -c 'import bs4, PIL, requests, wod_source, transcript; print("Dependencies and modules import OK")'

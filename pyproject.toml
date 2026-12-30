@@ -9,10 +9,7 @@ description = "Generate Merriam-Webster Word of the Day learning videos and publ
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "curl_cffi>=0.13",
     "beautifulsoup4>=4.12",
-    "lxml>=5",
-    "openai-whisper>=20250625",
     "pillow>=10.0",
     "requests[socks]>=2.31",
 ]

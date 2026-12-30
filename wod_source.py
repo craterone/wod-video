@@ -1,38 +1,44 @@
-"""Merriam-Webster WOD 素材获取与本地素材源解耦模块。
+"""WOD 素材获取模块（基于 Twig 最新期次 API 与本地离线源）。
 
-将 WOD 网页抓取、日期新鲜度校验、Art19 音频地址解析及下载封装在独立的
-`WodSource` 接口之后；后续可将网页抓取拆出为外部服务，仅通过 `LocalWodSource`
-或自定义 `WodSource` 注入元数据与音频。
+通过 `TwigApiSource` 从 Twig 接口拉取最新一期的 Word of the Day 元数据、
+音频文件、词级字幕直链与 RSS XML 简介，并保留 `LocalWodSource` 用于离线调试。
 """
 from __future__ import annotations
 
 import json
+import os
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse
 from zoneinfo import ZoneInfo
+
+import requests
+
+from publish_state import get_generated_episode, make_episode_key
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
-DEFAULT_WOD_URL = "https://www.merriam-webster.com/word-of-the-day"
-HTML_FILE = DATA / "word_of_the_day.html"
 AUDIO_FILE = DATA / "audio.mp3"
 METADATA_FILE = DATA / "metadata.json"
+EPISODE_XML_FILE = DATA / "episode.xml"
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
-HEADERS = {
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Cache-Control": "no-cache",
-    "Pragma": "no-cache",
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
-    ),
-}
+DEFAULT_TWIG_API_URL = "https://twig-server-dev.inky.video/v1/sources/8/episodes/latest"
+TWIG_API_URL_ENV = "TWIG_API_URL"
+TWIG_API_KEY_ENV = "TWIG_API_KEY"
+
+
+class WodDataMissingError(RuntimeError):
+    """Twig 接口返回数据缺失、下载失败或关键素材为空时抛出。"""
+
+
+class DuplicateEpisodeError(RuntimeError):
+    """当前拉取的期次已生成过视频，拒绝重复生成时抛出。"""
 
 
 @dataclass(slots=True)
@@ -43,11 +49,12 @@ class WodEpisode:
     date: str
     audio_path: Path
     audio_url: str = ""
-    page_url: str = ""
+    subtitle_url: str = ""
     source_url: str = ""
     episode_id: str = ""
-    episode_api_url: str = ""
-    html_path: Path | None = None
+    external_id: str = ""
+    published_at: str = ""
+    xml_path: Path | None = None
     definition: str = ""
 
     @property
@@ -56,19 +63,30 @@ class WodEpisode:
         return safe_word_slug(self.word)
 
     @property
+    def episode_key(self) -> str:
+        """返回用于去重记录的唯一期次键。"""
+        return make_episode_key(
+            episode_id=self.episode_id,
+            external_id=self.external_id,
+            word=self.word,
+            wod_date=self.date,
+        )
+
+    @property
     def output_filename(self) -> str:
         """返回约定格式的输出视频文件名：<word>_YYYY_MM_DD.mp4。"""
         return f"{self.word_slug}_{self.date.replace('-', '_')}.mp4"
 
     def to_metadata(self) -> dict:
-        """序列化为兼容旧版字段的 metadata.json 字典。"""
+        """序列化为兼容下游模块的 metadata.json 字典。"""
         data = {
             "word": self.word,
             "date": self.date,
-            "audio_url": self.audio_url,
             "episode_id": self.episode_id,
-            "episode_api_url": self.episode_api_url,
-            "page_url": self.page_url,
+            "external_id": self.external_id,
+            "published_at": self.published_at,
+            "audio_url": strip_url_query(self.audio_url),
+            "subtitle_url": strip_url_query(self.subtitle_url),
             "source_url": self.source_url or build_source_url(self.word, self.date),
         }
         if self.definition:
@@ -77,10 +95,10 @@ class WodEpisode:
 
 
 class WodSource(Protocol):
-    """WOD 素材来源抽象协议，用于解耦网页抓取与后续视频渲染流程。"""
+    """WOD 素材来源抽象协议。"""
 
     def fetch(self) -> WodEpisode:
-        """准备并返回当期 WOD 的音频与元数据。"""
+        """准备并返回当期 WOD 的音频、字幕地址与元数据。"""
         ...
 
 
@@ -88,7 +106,7 @@ def safe_word_slug(word: str) -> str:
     """将单词规范化为可用于文件名的纯小写下划线标识。"""
     slug = re.sub(r"[^a-z0-9]+", "_", str(word).lower()).strip("_")
     if not slug:
-        raise RuntimeError(f"Could not create a safe filename from headword: {word!r}")
+        raise WodDataMissingError(f"Could not create a safe filename from headword: {word!r}")
     return slug
 
 
@@ -98,89 +116,125 @@ def build_source_url(word: str, wod_date: str) -> str:
     return f"https://www.merriam-webster.com/word-of-the-day/{slug}-{wod_date}"
 
 
-def date_from_url(url: str) -> str:
-    """从带日期的 WOD URL 解析 YYYY-MM-DD，否则取上海时区当天日期。"""
+def strip_url_query(url: str) -> str:
+    """去除 URL 中的签名/查询参数，避免在日志或元数据中保留临时签名。"""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    parsed = urlparse(text)
+    if not parsed.scheme or not parsed.netloc:
+        return text
+    return urlunparse(parsed._replace(query="", fragment=""))
+
+
+def _is_http_url(value: object) -> bool:
+    return isinstance(value, str) and value.strip().startswith(("https://", "http://"))
+
+
+def date_from_url(url: str) -> str | None:
+    """从带日期后缀的 WOD URL 中提取 YYYY-MM-DD，提取失败返回 None。"""
+    if not url:
+        return None
     match = re.search(r"-(\d{4})-(\d{2})-(\d{2})$", urlparse(url).path.rstrip("/"), re.I)
     if not match:
-        return datetime.now(SHANGHAI_TZ).date().isoformat()
+        return None
     year, month, day = map(int, match.groups())
     return date(year, month, day).isoformat()
 
 
-def validate_wod_url(url: str) -> str:
-    """校验传入的 WOD URL 为合法的 HTTPS Merriam-Webster 词条地址。"""
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in {
-        "www.merriam-webster.com",
-        "merriam-webster.com",
-    }:
-        raise ValueError("--wod-url must be an HTTPS Merriam-Webster Word of the Day URL")
-    if "/word-of-the-day" not in parsed.path:
-        raise ValueError("--wod-url must point to a Merriam-Webster Word of the Day page")
-    return url
-
-
-def add_cache_buster(url: str) -> str:
-    """为不带日期的 WOD 首页追加上海日期查询参数 _wod_refresh，避免命中过期缓存。"""
-    parsed = urlparse(url)
-    if re.search(r"-\d{4}-\d{2}-\d{2}$", parsed.path.rstrip("/"), re.I):
-        return url
-    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    query["_wod_refresh"] = datetime.now(SHANGHAI_TZ).strftime("%Y%m%d")
-    return urlunparse(parsed._replace(query=urlencode(query)))
-
-
-def parse_page_date(html: str) -> str | None:
-    """从页面展示的 Word of the Day 标题中解析 ISO 日期（YYYY-MM-DD）。"""
-    match = re.search(
-        r'aria-label="Word of the Day"[^>]*>.*?<h1[^>]*>Word of the Day:</h1>'
-        r"\s*<span[^>]*>([A-Z][a-z]+ \d{1,2}, \d{4})</span>",
-        html,
-        re.S,
-    )
-    if not match:
+def _parse_iso_date(value: str) -> str | None:
+    """从 ISO-8601 时间戳（如 2026-12-29T05:00:01Z）中解析 YYYY-MM-DD。"""
+    text = str(value or "").strip()
+    if not text:
         return None
-    return datetime.strptime(match.group(1), "%B %d, %Y").date().isoformat()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).date().isoformat()
+    except ValueError:
+        return None
 
 
-def verify_page_date(html: str, expected_date: str, word: str = "") -> str:
-    """强校验页面展示日期与目标日期一致，防止缓存过期导致误生成/误发布。"""
-    actual_date = parse_page_date(html)
-    if not actual_date:
-        raise RuntimeError(
-            "Could not verify the publication date displayed on the Merriam-Webster WOD page."
-        )
-    if actual_date != expected_date:
-        raise RuntimeError(
-            f"Stale Merriam-Webster page: expected {expected_date}, "
-            f"received {actual_date} ({word}). Refusing to generate/publish."
-        )
-    return actual_date
+def _parse_rss_pub_date(value: str) -> str | None:
+    """从 RSS pubDate（如 Tue, 29 Dec 2026 00:00:01 -0500）中解析日期。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return parsedate_to_datetime(text).date().isoformat()
+    except (TypeError, ValueError):
+        return None
 
 
-def parse_article_slug_info(html: str) -> tuple[str | None, str | None]:
-    """从页面 og:url 或 data-wotd-slug 中提取词条原单词与日期。"""
+def _clean_html_description(html_fragment: str) -> str:
+    """将 RSS <description> 中的 HTML 清洗为适合 B 站简介的整洁纯文本。"""
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(html, "html.parser")
-    og_url = soup.select_one('meta[property="og:url"]')
-    slug_node = soup.select_one("[data-wotd-slug]")
-    article_slug = (
-        og_url.get("content", "").rstrip("/").rsplit("/", 1)[-1]
-        if og_url and og_url.get("content")
-        else (slug_node.get("data-wotd-slug", "") if slug_node else "")
-    )
-    match = re.match(r"(?P<slug>.+)-(?P<date>\d{4}-\d{2}-\d{2})$", article_slug)
-    if not match:
-        return None, None
-    article_word = match.group("slug").replace("-", " ").strip() or None
-    return article_word, match.group("date")
+    raw = str(html_fragment or "").strip()
+    if not raw:
+        return ""
+
+    soup = BeautifulSoup(raw, "html.parser")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for block in soup.find_all(["p", "div", "li"]):
+        block.append("\n")
+
+    text = soup.get_text()
+    text = text.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        cleaned = re.sub(r"[ \t]+", " ", raw_line).strip()
+        if not cleaned:
+            continue
+        # 去除纯导航链接文案
+        if cleaned.lower() in {"see the entry >", "see the entry"}:
+            continue
+        lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
+def parse_rss_item_xml(xml_text: str) -> dict[str, str]:
+    """解析 Twig 接口返回的 RSS <item> XML，提取 link、pub_date 与清洗后的 description。"""
+    text = str(xml_text or "").strip()
+    if not text:
+        return {"link": "", "pub_date": "", "description": ""}
+
+    # <item> 片段包含 itunes:/merriam: 等前缀但通常未内联 xmlns 声明，补齐命名空间以通过 XML 解析
+    prefixes = sorted(set(re.findall(r"</?([A-Za-z_][\w.-]*):[A-Za-z_]", text)))
+    xmlns_attrs = " ".join(f'xmlns:{prefix}="urn:{prefix}"' for prefix in prefixes)
+    wrapped = f"<rss {xmlns_attrs}>{text}</rss>"
+
+    try:
+        root = ET.fromstring(wrapped)
+    except ET.ParseError as exc:
+        print(f"[WOD] Warning: failed to parse episode XML ({exc}); falling back to empty XML fields.")
+        return {"link": "", "pub_date": "", "description": ""}
+
+    item = root.find("item")
+    if item is None:
+        item = root
+
+    def _child_text(tag: str) -> str:
+        node = item.find(tag)
+        return (node.text or "").strip() if node is not None and node.text else ""
+
+    link = _child_text("link")
+    pub_date = _child_text("pubDate")
+    description_html = _child_text("description")
+    description = _clean_html_description(description_html)
+    return {
+        "link": link,
+        "pub_date": pub_date,
+        "description": description,
+    }
 
 
 def save_episode_metadata(metadata: dict, path: Path = METADATA_FILE) -> Path:
     """将词条元数据写入 JSON 文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
 
 
@@ -191,202 +245,215 @@ def load_episode_metadata(path: Path = METADATA_FILE) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def download_html(url: str = DEFAULT_WOD_URL, output_path: Path = HTML_FILE) -> str:
-    """使用 curl_cffi 模拟 Chrome 浏览器并以 HTTP/1.1 下载 WOD 页面。"""
-    from curl_cffi import requests
+def download_audio(url: str, output_path: Path = AUDIO_FILE, *, timeout: int = 120) -> Path:
+    """下载 WOD 播客音频并校验文件非空。"""
+    if not _is_http_url(url):
+        raise WodDataMissingError(f"Invalid audio download URL: {strip_url_query(url)!r}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[WOD] Downloading page: {url}")
-    with requests.Session(impersonate="chrome146", default_headers=False) as session:
-        response = session.get(url, headers=HEADERS, http_version="v1", timeout=45)
-        print(f"[WOD] HTTP {response.status_code}; HTTP version={response.http_version}")
-        response.raise_for_status()
-        output_path.write_text(response.text, encoding="utf-8")
-    print(f"[WOD] Saved HTML: {output_path}")
-    return str(output_path)
+    print(f"[WOD] Downloading audio: {strip_url_query(url)}")
+    try:
+        with requests.get(url, stream=True, timeout=timeout) as response:
+            response.raise_for_status()
+            with output_path.open("wb") as target:
+                for chunk in response.iter_content(chunk_size=1024 * 256):
+                    if chunk:
+                        target.write(chunk)
+    except requests.RequestException as exc:
+        raise WodDataMissingError(
+            f"Failed to download audio from {strip_url_query(url)}: {type(exc).__name__}: {exc}"
+        ) from exc
 
-
-def extract_word_and_audio(
-    html_path: Path = HTML_FILE,
-    page_url: str = DEFAULT_WOD_URL,
-    metadata_path: Path = METADATA_FILE,
-) -> dict:
-    """从已下载的 WOD HTML 提取词头，并通过 Art19 接口解析播客 MP3 地址。"""
-    from bs4 import BeautifulSoup
-    from curl_cffi import requests
-
-    html_text = html_path.read_text(encoding="utf-8")
-    soup = BeautifulSoup(html_text, "lxml")
-
-    title = soup.select_one('meta[property="og:title"]')
-    word = title.get("content", "").split(":", 1)[-1].split("|", 1)[0].strip() if title else ""
-    if not word:
-        heading = soup.select_one("h2")
-        word = heading.get_text(" ", strip=True) if heading else ""
-
-    # 通过页面内嵌的 Art19 播放器属性解析真实音频地址
-    player = soup.select_one("[data-episode-id]")
-    episode_id = player.get("data-episode-id", "").strip() if player else ""
-    api_base_url = player.get("data-api-url", "").strip().rstrip("/") if player else ""
-    if not episode_id:
-        raise RuntimeError("Could not locate data-episode-id in the downloaded HTML.")
-    if not api_base_url.startswith(("https://", "http://")):
-        raise RuntimeError("Could not locate a valid data-api-url in the downloaded HTML.")
-
-    api_url = f"{api_base_url}/episodes/{episode_id}?content_only=true"
-    print(f"[WOD] Resolving Art19 episode: {episode_id}")
-    with requests.Session(impersonate="chrome", default_headers=False) as session:
-        response = session.get(
-            api_url,
-            headers={
-                "Accept": "application/json",
-                "Referer": page_url,
-                "Origin": "https://www.merriam-webster.com",
-            },
-            timeout=45,
-        )
-        response.raise_for_status()
-        try:
-            episode = response.json()
-        except ValueError as exc:
-            raise RuntimeError(f"Art19 returned invalid JSON for episode {episode_id}.") from exc
-
-    audio_url = episode.get("content", {}).get("media", {}).get("mp3", {}).get("url")
-    if not isinstance(audio_url, str) or not audio_url.startswith(("https://", "http://")):
-        raise RuntimeError(
-            f"Art19 response does not contain content.media.mp3.url for episode {episode_id}."
-        )
-
-    # 兜底尝试常见页面标题选择器
-    if not word:
-        node = soup.select_one(".word-header-txt, .word-and-pronunciation h1, .word-header h1")
-        word = node.get_text(" ", strip=True) if node else ""
-
-    article_word, article_date = parse_article_slug_info(html_text)
-    page_date = parse_page_date(html_text) or article_date or date_from_url(page_url)
-    canonical_word = article_word or word
-
-    result = {
-        "word": word,
-        "date": page_date,
-        "audio_url": audio_url,
-        "episode_id": episode_id,
-        "episode_api_url": api_url,
-        "page_url": page_url,
-        "source_url": build_source_url(canonical_word, article_date or page_date)
-        if canonical_word
-        else page_url,
-    }
-    save_episode_metadata(result, metadata_path)
-    print(f"[WOD] Headword: {word or '(not found)'}")
-    print(f"[WOD] Audio URL: {audio_url}")
-    return result
-
-
-def download_audio(url: str, output_path: Path = AUDIO_FILE) -> Path:
-    """下载 WOD 播客 MP3 音频并校验文件非空。"""
-    from curl_cffi import requests
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[WOD] Downloading audio: {url}")
-    with requests.Session(impersonate="chrome") as session:
-        response = session.get(url, timeout=60)
-        response.raise_for_status()
-        output_path.write_bytes(response.content)
     if not output_path.exists() or output_path.stat().st_size == 0:
-        raise RuntimeError(f"Audio download failed or produced an empty file: {output_path}")
+        raise WodDataMissingError(f"Audio download produced an empty file: {output_path}")
     print(f"[WOD] Saved audio: {output_path} ({output_path.stat().st_size:,} bytes)")
     return output_path
 
 
-class MerriamWebsterSource:
-    """默认 WOD 素材源：直接请求 Merriam-Webster 网页并下载 Art19 音频。"""
+def resolve_twig_api_url(api_url: str | None = None) -> str:
+    """解析 Twig 接口地址（优先显式参数，其次环境变量 TWIG_API_URL，最后默认值）。"""
+    resolved = (api_url or os.environ.get(TWIG_API_URL_ENV, "") or DEFAULT_TWIG_API_URL).strip()
+    if not _is_http_url(resolved):
+        raise WodDataMissingError(f"Invalid Twig API URL: {resolved!r}")
+    return resolved
+
+
+def resolve_twig_api_key(api_key: str | None = None) -> str:
+    """解析 Twig API Bearer Token（优先显式参数，其次环境变量 TWIG_API_KEY）。"""
+    resolved = (api_key or os.environ.get(TWIG_API_KEY_ENV, "")).strip()
+    if not resolved:
+        raise WodDataMissingError(f"Missing required environment variable: {TWIG_API_KEY_ENV}")
+    return resolved
+
+
+class TwigApiSource:
+    """Twig 最新 WOD 接口素材源：拉取元数据、校验缺失与重复、下载音频并保存 XML/元数据。"""
 
     def __init__(
         self,
-        wod_url: str = DEFAULT_WOD_URL,
-        data_dir: Path = DATA,
         *,
-        verify_date: bool = True,
-        bust_cache: bool = True,
+        api_url: str | None = None,
+        api_key: str | None = None,
+        data_dir: Path = DATA,
+        check_duplicate: bool = True,
+        timeout: int = 30,
     ) -> None:
-        self.wod_url = validate_wod_url(wod_url)
+        self.api_url = resolve_twig_api_url(api_url)
+        self.api_key = api_key
         self.data_dir = Path(data_dir)
-        self.verify_date = verify_date
-        self.bust_cache = bust_cache
+        self.check_duplicate = check_duplicate
+        self.timeout = timeout
 
     def fetch(self) -> WodEpisode:
-        expected_date = date_from_url(self.wod_url)
-        request_url = add_cache_buster(self.wod_url) if self.bust_cache else self.wod_url
-        html_path = self.data_dir / "word_of_the_day.html"
-        metadata_path = self.data_dir / "metadata.json"
-        audio_path = self.data_dir / "audio.mp3"
+        token = resolve_twig_api_key(self.api_key)
+        print(f"[Twig] Fetching latest episode: {strip_url_query(self.api_url)}")
+        try:
+            response = requests.get(
+                self.api_url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+                timeout=self.timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except requests.RequestException as exc:
+            raise WodDataMissingError(
+                f"Twig API request failed ({strip_url_query(self.api_url)}): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        except ValueError as exc:
+            raise WodDataMissingError("Twig API returned invalid JSON.") from exc
 
-        download_html(request_url, output_path=html_path)
-        metadata = extract_word_and_audio(
-            html_path,
-            page_url=request_url,
-            metadata_path=metadata_path,
-        )
+        if not isinstance(payload, dict):
+            raise WodDataMissingError("Twig API response root is not a JSON object.")
 
-        html_text = html_path.read_text(encoding="utf-8")
-        if self.verify_date:
-            actual_date = verify_page_date(html_text, expected_date, metadata.get("word", ""))
-        else:
-            actual_date = parse_page_date(html_text) or expected_date
+        episode_info = payload.get("episode")
+        if not isinstance(episode_info, dict):
+            raise WodDataMissingError("Twig API response missing 'episode' object.")
 
-        word = str(metadata.get("word", "")).strip()
+        word = str(episode_info.get("title") or "").strip()
         if not word:
-            raise RuntimeError("Could not extract the Word of the Day headword.")
+            raise WodDataMissingError("Twig API response missing 'episode.title' (headword).")
         safe_word_slug(word)
 
-        download_audio(metadata["audio_url"], output_path=audio_path)
+        episode_id = str(episode_info.get("id") or "").strip()
+        external_id = str(episode_info.get("externalId") or "").strip()
+        published_at = str(episode_info.get("publishedAt") or "").strip()
+
+        xml_text = str(payload.get("xml") or "").strip()
+        xml_info = parse_rss_item_xml(xml_text)
+
+        source_url = xml_info["link"]
+        wod_date = (
+            date_from_url(source_url)
+            or _parse_rss_pub_date(xml_info["pub_date"])
+            or _parse_iso_date(published_at)
+        )
+        if not wod_date:
+            raise WodDataMissingError(
+                f"Could not determine publication date for episode {episode_id or word!r}."
+            )
+        if not source_url:
+            source_url = build_source_url(word, wod_date)
+
+        # 强校验音频与字幕链接是否存在（缺失即报错并通知）
+        audio_info = payload.get("audio")
+        audio_url = str(audio_info.get("url") or "").strip() if isinstance(audio_info, dict) else ""
+        if not _is_http_url(audio_url):
+            raise WodDataMissingError(
+                f"Episode {episode_id or word} ({wod_date}) missing audio.url in Twig API response."
+            )
+
+        subtitle_info = payload.get("subtitle")
+        subtitle_url = (
+            str(subtitle_info.get("url") or "").strip() if isinstance(subtitle_info, dict) else ""
+        )
+        if not _is_http_url(subtitle_url):
+            raise WodDataMissingError(
+                f"Episode {episode_id or word} ({wod_date}) missing subtitle.url in Twig API response."
+            )
+
+        episode_key = make_episode_key(
+            episode_id=episode_id,
+            external_id=external_id,
+            word=word,
+            wod_date=wod_date,
+        )
+        if self.check_duplicate:
+            previous = get_generated_episode(episode_key)
+            if previous is not None:
+                prev_time = previous.get("generated_at", "unknown time")
+                prev_video = previous.get("video", "")
+                raise DuplicateEpisodeError(
+                    f"Duplicate WOD episode: {word} ({wod_date}, {episode_key}) "
+                    f"was already generated at {prev_time} ({prev_video})."
+                )
+
+        audio_path = self.data_dir / "audio.mp3"
+        metadata_path = self.data_dir / "metadata.json"
+        xml_path = self.data_dir / "episode.xml"
+
+        download_audio(audio_url, output_path=audio_path)
+
+        saved_xml_path: Path | None = None
+        if xml_text:
+            xml_path.parent.mkdir(parents=True, exist_ok=True)
+            xml_path.write_text(xml_text, encoding="utf-8")
+            saved_xml_path = xml_path
 
         episode = WodEpisode(
             word=word,
-            date=actual_date,
+            date=wod_date,
             audio_path=audio_path,
-            audio_url=str(metadata.get("audio_url", "")),
-            page_url=request_url,
-            source_url=str(metadata.get("source_url", "")) or build_source_url(word, actual_date),
-            episode_id=str(metadata.get("episode_id", "")),
-            episode_api_url=str(metadata.get("episode_api_url", "")),
-            html_path=html_path,
+            audio_url=audio_url,
+            subtitle_url=subtitle_url,
+            source_url=source_url,
+            episode_id=episode_id,
+            external_id=external_id,
+            published_at=published_at,
+            xml_path=saved_xml_path,
+            definition=xml_info["description"],
         )
         save_episode_metadata(episode.to_metadata(), metadata_path)
+        print(
+            f"[Twig] Ready episode: id={episode.episode_id or '-'}, "
+            f"word={episode.word}, date={episode.date}"
+        )
         return episode
 
 
 class LocalWodSource:
-    """本地/外部预置素材源：跳过 WOD 网页请求，直接消费外部准备好的元数据与音频。"""
+    """本地/离线素材源：直接消费本地已有音频与元数据，便于离线开发与调试。"""
 
     def __init__(
         self,
         *,
         metadata_path: Path = METADATA_FILE,
         audio_path: Path = AUDIO_FILE,
-        html_path: Path | None = HTML_FILE,
         word: str | None = None,
         wod_date: str | None = None,
         source_url: str | None = None,
         definition: str | None = None,
+        subtitle_url: str | None = None,
     ) -> None:
         self.metadata_path = Path(metadata_path)
         self.audio_path = Path(audio_path)
-        self.html_path = Path(html_path) if html_path is not None else None
         self.word = word
         self.wod_date = wod_date
         self.source_url = source_url
         self.definition = definition
+        self.subtitle_url = subtitle_url
 
     def fetch(self) -> WodEpisode:
         if not self.audio_path.is_file() or self.audio_path.stat().st_size == 0:
-            raise FileNotFoundError(f"Local WOD audio missing or empty: {self.audio_path}")
+            raise WodDataMissingError(f"Local WOD audio missing or empty: {self.audio_path}")
 
         metadata = load_episode_metadata(self.metadata_path)
         word = (self.word or str(metadata.get("word", ""))).strip()
         if not word:
-            raise RuntimeError(
+            raise WodDataMissingError(
                 f"Cannot determine WOD headword: pass --word or populate {self.metadata_path}."
             )
         safe_word_slug(word)
@@ -406,20 +473,27 @@ class LocalWodSource:
             if self.definition is not None
             else str(metadata.get("definition", "")).strip()
         )
-        existing_html = self.html_path if (self.html_path and self.html_path.is_file()) else None
+        resolved_subtitle_url = (
+            self.subtitle_url
+            if self.subtitle_url is not None
+            else str(metadata.get("subtitle_url", "")).strip()
+        )
 
         episode = WodEpisode(
             word=word,
             date=resolved_date,
             audio_path=self.audio_path,
             audio_url=str(metadata.get("audio_url", "")),
-            page_url=str(metadata.get("page_url", "")),
+            subtitle_url=resolved_subtitle_url,
             source_url=source_url,
             episode_id=str(metadata.get("episode_id", "")),
-            episode_api_url=str(metadata.get("episode_api_url", "")),
-            html_path=existing_html,
+            external_id=str(metadata.get("external_id", "")),
+            published_at=str(metadata.get("published_at", "")),
             definition=definition,
         )
         save_episode_metadata(episode.to_metadata(), self.metadata_path)
-        print(f"[WOD] Using local episode: word={episode.word}, date={episode.date}, audio={episode.audio_path}")
+        print(
+            f"[WOD] Using local episode: word={episode.word}, "
+            f"date={episode.date}, audio={episode.audio_path}"
+        )
         return episode

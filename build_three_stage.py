@@ -72,7 +72,6 @@ def build_three_stage_video(
         word_card,
         word=headword,
         metadata_path=work_dir / "metadata.json",
-        html_path=work_dir / "word_of_the_day.html",
     )
 
     first_word_start = min(float(w["start"]) for w in words)

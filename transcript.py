@@ -1,11 +1,9 @@
 """词级字幕获取与标准化模块。
 
-将“字幕/词级时间戳来源”从视频渲染流程中解耦，统一输出标准 `words.json` 结构
-（单位为秒，字段包含 `start`、`end`、`word`）：
-1. `WhisperTranscriptSource`：本地 OpenAI Whisper 词级转录（当前默认方式）。
-2. `SubtitleJsonTranscriptSource`：从本地文件或 HTTP(S) URL 加载外部字幕 JSON，
-   原生支持 `data/episode_7151_subtitle.json` 这类分句+毫秒级 token 格式，
-   也兼容已标准化的 `words.json` 格式。
+从本地文件或 Twig 提供的远程字幕 JSON 地址加载词级字幕，统一输出标准秒级
+`data/words.json` 结构（字段包含 `start`、`end`、`word`）：
+- 原生支持 `episode_*_subtitle.json`（分句 + 毫秒级 token 格式，自动合并连字符与标点）
+- 兼容已标准化的 `words.json` 格式
 """
 from __future__ import annotations
 
@@ -14,6 +12,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+from wod_source import WodDataMissingError, strip_url_query
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -75,7 +75,7 @@ def _parse_normalized_words(
         words.append(entry)
 
     if not words:
-        raise RuntimeError("Normalized subtitle JSON contains no valid word timestamps.")
+        raise WodDataMissingError("Normalized subtitle JSON contains no valid word timestamps.")
     resolved_text = text.strip() or " ".join(item["word"] for item in words)
     return Transcript(text=resolved_text, words=words, source="words_json")
 
@@ -153,7 +153,7 @@ def _parse_segmented_subtitle_json(
         words.extend(segment_words)
 
     if not words:
-        raise RuntimeError("Segmented subtitle JSON contains no valid speech tokens.")
+        raise WodDataMissingError("Segmented subtitle JSON contains no valid speech tokens.")
 
     resolved_text = " ".join(item["word"] for item in words)
     return Transcript(text=resolved_text, words=words, source="subtitle_json")
@@ -189,7 +189,7 @@ def parse_subtitle_json(
                     min_word_duration=min_word_duration,
                 )
 
-    raise ValueError(
+    raise WodDataMissingError(
         "Unsupported subtitle JSON structure: expected a list of token segments "
         "(like episode_*_subtitle.json) or an object with a 'words' list."
     )
@@ -208,7 +208,7 @@ def save_transcript(transcript: Transcript, output_path: Path = WORDS_JSON) -> P
 def load_transcript(path: Path = WORDS_JSON) -> Transcript:
     """从本地 JSON 文件加载并标准化字幕（支持 words.json 与 episode 字幕 JSON）。"""
     if not path.is_file():
-        raise FileNotFoundError(f"Transcript file not found: {path}")
+        raise WodDataMissingError(f"Transcript file not found: {path}")
     raw_data = json.loads(path.read_text(encoding="utf-8"))
     return parse_subtitle_json(raw_data)
 
@@ -231,6 +231,11 @@ def _download_json_text(
         request = urllib.request.Request(url, headers=merged_headers)
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read().decode("utf-8")
+    except Exception as exc:
+        raise WodDataMissingError(
+            f"Failed to download subtitle JSON from {strip_url_query(url)}: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 class SubtitleJsonTranscriptSource:
@@ -255,13 +260,19 @@ class SubtitleJsonTranscriptSource:
 
     def load(self, audio_path: Path | None = None, headword: str = "") -> Transcript:
         del audio_path, headword
+        if not self.source:
+            raise WodDataMissingError("Subtitle source is empty.")
+
         if is_http_url(self.source):
-            print(f"[Subtitle] Downloading subtitle JSON: {self.source}")
+            safe_source = strip_url_query(self.source)
+            print(f"[Subtitle] Downloading subtitle JSON: {safe_source}")
             raw_text = _download_json_text(
                 self.source,
                 timeout=self.timeout,
                 headers=self.headers,
             )
+            if not raw_text.strip():
+                raise WodDataMissingError(f"Downloaded subtitle JSON is empty: {safe_source}")
             if self.raw_save_path is not None:
                 self.raw_save_path.parent.mkdir(parents=True, exist_ok=True)
                 self.raw_save_path.write_text(raw_text, encoding="utf-8")
@@ -269,100 +280,18 @@ class SubtitleJsonTranscriptSource:
         else:
             source_path = Path(self.source).expanduser()
             if not source_path.is_file():
-                raise FileNotFoundError(f"Subtitle JSON not found: {source_path}")
+                raise WodDataMissingError(f"Subtitle JSON not found: {source_path}")
             print(f"[Subtitle] Loading local subtitle JSON: {source_path}")
             raw_text = source_path.read_text(encoding="utf-8")
 
         try:
             raw_data = json.loads(raw_text)
         except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Invalid subtitle JSON from {self.source}: {exc}") from exc
+            raise WodDataMissingError(
+                f"Invalid subtitle JSON from {strip_url_query(self.source)}: {exc}"
+            ) from exc
 
         transcript = parse_subtitle_json(raw_data, time_unit=self.time_unit)
         save_transcript(transcript, self.output_path)
         print(f"[Subtitle] Normalized {len(transcript.words)} words -> {self.output_path}")
         return transcript
-
-
-class WhisperTranscriptSource:
-    """本地 OpenAI Whisper 转录来源（按需延迟导入 torch 与 whisper）。"""
-
-    def __init__(
-        self,
-        model_name: str = "medium",
-        *,
-        output_path: Path = WORDS_JSON,
-    ) -> None:
-        self.model_name = model_name
-        self.output_path = Path(output_path)
-
-    def load(self, audio_path: Path | None = None, headword: str = "") -> Transcript:
-        if audio_path is None:
-            raise ValueError("WhisperTranscriptSource requires a valid audio_path.")
-        if not Path(audio_path).is_file():
-            raise FileNotFoundError(f"Audio file not found for transcription: {audio_path}")
-
-        import torch
-        import whisper
-
-        resolved_headword = headword.strip()
-        if not resolved_headword:
-            metadata_path = DATA / "metadata.json"
-            if metadata_path.is_file():
-                meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-                resolved_headword = str(meta.get("word", "")).strip()
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        print(f"[Whisper] device={device}, model={self.model_name}, word_timestamps=True")
-        model = whisper.load_model(self.model_name, device=device)
-        result = model.transcribe(
-            str(audio_path),
-            language="en",
-            word_timestamps=True,
-            fp16=(device == "cuda"),
-            verbose=False,
-            temperature=0,
-            initial_prompt=f"The word is {resolved_headword}." if resolved_headword else None,
-        )
-
-        words: list[dict] = []
-        for segment in result.get("segments", []):
-            for item in segment.get("words", []):
-                token = str(item.get("word", "")).strip()
-                if not token or item.get("start") is None or item.get("end") is None:
-                    continue
-                start, end = float(item["start"]), float(item["end"])
-                words.append(
-                    {
-                        "start": round(start, 3),
-                        "end": round(max(end, start + DEFAULT_MIN_WORD_DURATION), 3),
-                        "word": token,
-                        "probability": round(float(item.get("probability", 0.0)), 4),
-                    }
-                )
-
-        if not words:
-            raise RuntimeError(
-                "Whisper returned no word-level timestamps; refusing to render an empty video."
-            )
-
-        transcript = Transcript(
-            text=str(result.get("text", "")).strip(),
-            words=words,
-            source=f"whisper:{self.model_name}",
-        )
-        save_transcript(transcript, self.output_path)
-        print(f"[Whisper] Transcribed {len(words)} words -> {self.output_path}")
-        return transcript
-
-
-def whisper_transcribe(
-    audio_path: Path,
-    model_name: str = "medium",
-    *,
-    headword: str = "",
-    output_path: Path = WORDS_JSON,
-) -> dict:
-    """兼容旧接口：执行 Whisper 词级转录并返回 words.json 同结构字典。"""
-    source = WhisperTranscriptSource(model_name=model_name, output_path=output_path)
-    return source.load(audio_path=audio_path, headword=headword).to_payload()

@@ -13,6 +13,7 @@ data/*
 !data/1.mp3
 
 .cron_env
+test_key.json
 logs/
 
 # Local publishing idempotency state and lock

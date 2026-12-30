@@ -5,11 +5,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import sys
 from pathlib import Path
 
 from publish_state import publish_once
-from wod_source import build_source_url, load_episode_metadata, parse_article_slug_info
+from wod_source import build_source_url, load_episode_metadata
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -19,7 +18,7 @@ PARTITION_ID = "208"
 
 
 def video_metadata(video_path: Path) -> tuple[str, str, str]:
-    """解析投稿所需的单词、日期与来源链接（优先消费 metadata.json，缺失时回退 HTML）。"""
+    """从文件名与 metadata.json 解析投稿所需的单词、日期与来源链接。"""
     match = re.match(
         r"(?P<word>.+)_(?P<year>\d{4})_(?P<month>\d{2})_(?P<day>\d{2})$",
         video_path.stem,
@@ -37,7 +36,8 @@ def video_metadata(video_path: Path) -> tuple[str, str, str]:
     # 仅在 metadata.json 与当前视频对应同一词条时采用其中记录的日期与来源链接，
     # 避免手动补发历史视频时误读当日元数据。
     meta_matches_video = bool(
-        meta_word and re.sub(r"[^a-z0-9]+", "_", meta_word.lower()).strip("_") == match.group("word").lower()
+        meta_word
+        and re.sub(r"[^a-z0-9]+", "_", meta_word.lower()).strip("_") == match.group("word").lower()
     )
     if meta_matches_video:
         word = meta_word
@@ -45,17 +45,7 @@ def video_metadata(video_path: Path) -> tuple[str, str, str]:
             wod_date = meta_date
         source_url = str(metadata.get("source_url", "")).strip()
 
-    # 兼容未携带 source_url 的旧元数据：若本地存在 WOD HTML 则提取文章规范 slug 与日期
     if not source_url:
-        html_path = DATA / "word_of_the_day.html"
-        if html_path.is_file():
-            article_word, article_date = parse_article_slug_info(
-                html_path.read_text(encoding="utf-8")
-            )
-            if article_word:
-                word = article_word
-            if article_date:
-                wod_date = article_date
         source_url = build_source_url(word, wod_date)
 
     return word, wod_date, source_url
@@ -81,26 +71,10 @@ def make_cover(output_path: Path) -> Path:
 
 
 def get_description() -> str:
-    """获取视频简介：优先读取 metadata.json 中的 definition，缺失时回退解析本地 HTML。"""
+    """获取视频简介：读取 metadata.json 中由 RSS <description> 清洗得到的简介文本。"""
     metadata = load_episode_metadata(DATA / "metadata.json")
     meta_desc = str(metadata.get("definition") or metadata.get("description") or "").strip()
-    if meta_desc:
-        return meta_desc[:1000]
-
-    html_path = DATA / "word_of_the_day.html"
-    if not html_path.is_file():
-        return ""
-    if "/workspace/wod" not in sys.path:
-        sys.path.insert(0, "/workspace/wod")
-    try:
-        from get_content import parse_html_content
-
-        parsed = parse_html_content(html_path.read_text(encoding="utf-8"))
-        definition = parsed.get("definition", "").strip()
-        return definition[:1000]
-    except Exception as exc:
-        print(f"Warning: unable to parse WOD description ({type(exc).__name__}).")
-        return ""
+    return meta_desc[:1000] if meta_desc else ""
 
 
 def upload(video_path: str | Path) -> dict:
