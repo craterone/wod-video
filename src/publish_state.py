@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, TypeVar
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 STATE_PATH = ROOT / ".publish_state.json"
 LOCK_PATH = ROOT / ".publish_state.lock"
 T = TypeVar("T")

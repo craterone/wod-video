@@ -89,5 +89,5 @@ if [[ "${1:-}" == '--preflight-only' ]]; then
 fi
 
 log 'Daily WOD job starting (fresh Groq vocabulary required).'
-.venv/bin/python -u generate_and_send.py --refresh-vocab
+.venv/bin/python -u src/generate_and_send.py --refresh-vocab
 log 'Daily WOD job completed successfully.'

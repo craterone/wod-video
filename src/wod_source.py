@@ -21,7 +21,7 @@ import requests
 
 from publish_state import get_generated_episode, make_episode_key
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 AUDIO_FILE = DATA / "audio.mp3"
 METADATA_FILE = DATA / "metadata.json"

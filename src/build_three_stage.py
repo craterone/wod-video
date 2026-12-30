@@ -18,7 +18,7 @@ from video import make_video
 from vocabulary import build_word_meanings, select_vocabulary, vocabulary_word_indices
 from wod_source import load_episode_metadata
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
 

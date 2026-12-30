@@ -34,7 +34,7 @@ from wod_source import (
     WodSource,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 
 __all__ = [
     "DATA",

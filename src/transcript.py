@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 from wod_source import WodDataMissingError, strip_url_query
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 WORDS_JSON = DATA / "words.json"
 RAW_SUBTITLE_JSON = DATA / "subtitle_raw.json"

@@ -7,10 +7,14 @@ build/
 dist/
 
 # Local/generated media and transcription artifacts
-# Keep the background source image used by video.py.
+# Keep static media and font assets tracked under data/.
 data/*
 !data/input.png
+!data/bg.png
+!data/Hiragino Sans GB.otf
 !data/1.mp3
+!data/1.m4a
+!data/2.m4a
 
 .cron_env
 test_key.json

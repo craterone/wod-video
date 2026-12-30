@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 WORD_CARD = DATA / "word_card.png"
 WOD_SOURCE_DIR = Path("/workspace/wod")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 MODEL = "openai/gpt-oss-120b"
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
-CACHE_FILE = Path(__file__).resolve().parent / "data" / "vocabulary_cache.json"
+CACHE_FILE = Path(__file__).resolve().parent.parent / "data" / "vocabulary_cache.json"
 PUNCTUATION_STRIP = ".,!?;:()[]{}\"'“”‘’"
 
 

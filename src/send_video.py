@@ -3,7 +3,7 @@
 
 Configure the webhook without putting its secret in source control:
     export WECOM_WEBHOOK_URL='https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
-    python send_video.py data/wod_video_small.mp4
+    python src/send_video.py data/wod_video_small.mp4
 """
 from __future__ import annotations
 

@@ -49,7 +49,7 @@ crontab -l
 1. 切换至 `/workspace/wod-video` 并获取 `/tmp/wod-video-cron.lock` 文件锁，避免重叠执行。
 2. 加载 `.cron_env` 中的运行时密钥，并配置 HTTP/SOCKS 代理与系统 CA 证书路径。
 3. 校验 `GROQ_API_KEY` 与 `TWIG_API_KEY`，并对 Groq `/models` 与 Twig 接口做连通性预检；预检失败则中止后续流程。
-4. 执行 `generate_and_send.py --refresh-vocab`，从 Twig 拉取最新一期并生成视频（强制请求新的 10 词精选结果）。
+4. 执行 `src/generate_and_send.py --refresh-vocab`，从 Twig 拉取最新一期并生成视频（强制请求新的 10 词精选结果）。
 5. 将生成的 MP4 推送至企业微信群机器人。
 6. 裁切 4:3 封面并将视频投稿至 Bilibili 并加入指定合集。
 
@@ -113,13 +113,13 @@ tail -n 200 logs/daily_wod.log
 
 ```bash
 # 默认模式：从 Twig 接口获取最新音频与字幕 JSON 并渲染三阶段视频
-.venv/bin/python run.py
+.venv/bin/python src/run.py            # 或 .venv/bin/wod-run
 
 # 本地调试：跳过重复检查并关闭企业微信错误告警
-.venv/bin/python run.py --allow-duplicate --no-wecom-alert
+.venv/bin/python src/run.py --allow-duplicate --no-wecom-alert
 
 # 离线模式：跳过 Twig 请求，直接使用本地已有音频与字幕 JSON 渲染
-.venv/bin/python run.py --skip-fetch --allow-duplicate --no-wecom-alert \
+.venv/bin/python src/run.py --skip-fetch --allow-duplicate --no-wecom-alert \
   --audio data/audio.mp3 \
   --subtitle-json data/episode_7151_subtitle.json \
   --word stoic \
@@ -129,20 +129,20 @@ tail -n 200 logs/daily_wod.log
 ### 一键生成并发布
 
 ```bash
-.venv/bin/python generate_and_send.py --refresh-vocab
+.venv/bin/python src/generate_and_send.py --refresh-vocab   # 或 .venv/bin/wod-publish --refresh-vocab
 ```
 
 ### 单阶段独立运行
 
 ```bash
 # 仅从 Twig 接口拉取最新一期音频、XML 元数据与词级字幕
-.venv/bin/python main.py
+.venv/bin/python src/main.py           # 或 .venv/bin/wod-fetch
 
 # 仅从字幕 JSON 与音频渲染单阶段视频
-.venv/bin/python video.py --subtitle-json data/words.json
+.venv/bin/python src/video.py --subtitle-json data/words.json
 
 # 仅编排四阶段视频（基于 data/words.json 或指定 --subtitle-json）
-.venv/bin/python build_three_stage.py --refresh-vocab
+.venv/bin/python src/build_three_stage.py --refresh-vocab
 ```
 
 ## 安装依赖

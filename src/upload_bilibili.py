@@ -10,7 +10,7 @@ from pathlib import Path
 from publish_state import publish_once
 from wod_source import build_source_url, load_episode_metadata
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 UPLOAD_URL = "https://yt.crater.one/api/bilibili/upload"
 SEASON_ID = "9714858"

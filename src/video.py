@@ -30,7 +30,7 @@ from transcript import WORDS_JSON, SubtitleJsonTranscriptSource
 from vocabulary import select_vocabulary, vocabulary_word_indices
 from wod_source import load_episode_metadata
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 AUDIO = DATA / "audio.mp3"
 BACKGROUND = DATA / "input.png"

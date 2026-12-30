@@ -23,6 +23,7 @@ wod-send-wecom = "send_video:main"
 wod-upload-bilibili = "upload_bilibili:main"
 
 [tool.setuptools]
+package-dir = {"" = "src"}
 py-modules = [
     "build_three_stage",
     "cards",
