@@ -19,7 +19,10 @@ DEFAULT_OUTPUT_IMAGE = DATA / "word_card.png"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from env_loader import load_dotenv  # noqa: E402
 from vocabulary import explain_headword  # noqa: E402
+
+load_dotenv()
 
 
 def explain(

@@ -27,6 +27,7 @@ package-dir = {"" = "src"}
 py-modules = [
     "build_three_stage",
     "cards",
+    "env_loader",
     "generate_and_send",
     "main",
     "media",

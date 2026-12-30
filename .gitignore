@@ -18,6 +18,8 @@ data/*
 !data/1.m4a
 !data/2.m4a
 
+.env
+.env.local
 .cron_env
 test_key.json
 logs/

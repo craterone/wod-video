@@ -76,7 +76,7 @@ Bilibili 投稿配置：
 
 ### 必需环境变量
 
-通过宿主机密钥管理或被 Git 忽略的 `.cron_env` 注入：
+程序启动时会自动读取仓库根目录下的 `.env`（可参考 `.env.example` 创建，已加入 `.gitignore`，且不会覆盖已设置的系统环境变量）；生产定时脚本同时兼容 `.env` 与 `.cron_env`（后者优先级更高）：
 
 | 变量名 | 用途 |
 |---|---|
@@ -84,7 +84,8 @@ Bilibili 投稿配置：
 | `TWIG_API_URL` | Twig 最新 WOD 接口地址（可选，默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`） |
 | `GROQ_API_KEY` | 定时预检与 Groq AI 选词 |
 | `WECOM_WEBHOOK_KEY` | 企业微信群机器人 key（仅填写 key，用于视频推送与重复/缺失告警） |
-| `YT_CRATER_ONE` | Bilibili 上传代理接口 Bearer Token |
+| `YT_CRATER_ONE` | Bilibili 上传代理接口 Bearer Token（开启 `--wecom-only` 时可不填） |
+| `WECOM_ONLY` | 可选，设为 `true` 或 `1` 时默认仅发送企业微信，跳过 Bilibili 投稿 |
 
 生产环境代理约定：
 
@@ -101,6 +102,9 @@ cd /workspace/wod-video
 
 # 手动触发完整每日任务
 /bin/bash ./cron_daily.sh
+
+# 手动触发每日任务（仅发送到企业微信，跳过 Bilibili 投稿）
+/bin/bash ./cron_daily.sh --wecom-only
 
 # 查看日志
 tail -f logs/daily_wod.log
@@ -129,7 +133,11 @@ tail -n 200 logs/daily_wod.log
 ### 一键生成并发布
 
 ```bash
+# 生成并同时发布到企业微信与 Bilibili
 .venv/bin/python src/generate_and_send.py --refresh-vocab   # 或 .venv/bin/wod-publish --refresh-vocab
+
+# 生成并仅发送到企业微信（跳过 Bilibili 投稿）
+.venv/bin/python src/generate_and_send.py --refresh-vocab --wecom-only
 ```
 
 ### 单阶段独立运行

@@ -19,7 +19,10 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from env_loader import load_dotenv
 from publish_state import get_generated_episode, make_episode_key
+
+load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"

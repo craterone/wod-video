@@ -1,19 +1,82 @@
 #!/usr/bin/env python3
-"""一键从 Twig 接口生成 Merriam-Webster WOD 视频，并依次发布到企业微信与 Bilibili。"""
+"""一键从 Twig 接口生成 Merriam-Webster WOD 视频，并依次发布到企业微信与 Bilibili（支持仅发送微信）。"""
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
 
+from env_loader import env_flag, load_dotenv
 from run import run
 from send_video import send_video
 from upload_bilibili import upload as upload_bilibili
 
+load_dotenv()
+
+
+def generate_and_send(
+    *,
+    refresh_vocab: bool = False,
+    api_url: str | None = None,
+    subtitle_json: str | Path | None = None,
+    subtitle_time_unit: str = "ms",
+    skip_fetch: bool = False,
+    audio_path: Path | None = None,
+    metadata_path: Path | None = None,
+    word: str | None = None,
+    wod_date: str | None = None,
+    allow_duplicate: bool = False,
+    notify_on_error: bool = True,
+    wecom_only: bool = False,
+) -> Path:
+    """生成视频并按配置发布到企业微信（默认同时投稿 Bilibili，wecom_only=True 时仅发送企业微信）。"""
+    video_path = run(
+        refresh_vocab=refresh_vocab,
+        api_url=api_url,
+        subtitle_json=subtitle_json,
+        subtitle_time_unit=subtitle_time_unit,
+        skip_fetch=skip_fetch,
+        audio_path=audio_path,
+        metadata_path=metadata_path,
+        word=word,
+        wod_date=wod_date,
+        allow_duplicate=allow_duplicate,
+        notify_on_error=notify_on_error,
+    )
+
+    failures: list[str] = []
+    print("\n========== SENDING TO WECOM ==========")
+    try:
+        send_video(video_path)
+        print("WeCom delivery succeeded.")
+    except Exception as exc:
+        failures.append(f"WeCom: {type(exc).__name__}: {exc}")
+        print(f"WeCom delivery FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+    if wecom_only:
+        print("\n========== SKIPPING BILIBILI (--wecom-only) ==========")
+    else:
+        print("\n========== UPLOADING TO BILIBILI ==========")
+        try:
+            upload_bilibili(video_path)
+            print("Bilibili publishing succeeded.")
+        except Exception as exc:
+            failures.append(f"Bilibili: {type(exc).__name__}: {exc}")
+            print(f"Bilibili publishing FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+    if failures:
+        raise SystemExit("Publishing completed with errors: " + " | ".join(failures))
+    if wecom_only:
+        print(f"\nAll done: generated and sent to WeCom only: {video_path.name}")
+    else:
+        print(f"\nAll done: generated and published {video_path.name}")
+    return video_path
+
 
 def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser(
-        description="从 Twig 接口生成 WOD 学习视频，并独立发布到企业微信与 Bilibili。"
+        description="从 Twig 接口生成 WOD 学习视频，并独立发布到企业微信与 Bilibili（支持 --wecom-only 仅发送微信）。"
     )
     parser.add_argument(
         "--api-url",
@@ -47,6 +110,11 @@ def main() -> None:
         help="发生重复或缺失错误时不发送企业微信告警（仅用于本地调试）",
     )
     parser.add_argument(
+        "--wecom-only",
+        action="store_true",
+        help="仅发送到企业微信，跳过 Bilibili 投稿（也可通过环境变量 WECOM_ONLY=true 开启）",
+    )
+    parser.add_argument(
         "--skip-fetch",
         action="store_true",
         help="跳过 Twig API 请求，使用本地已准备的音频与元数据",
@@ -57,7 +125,8 @@ def main() -> None:
     parser.add_argument("--date", default=None, help="配合 --skip-fetch 指定日期（YYYY-MM-DD）")
     args = parser.parse_args()
 
-    video_path = run(
+    wecom_only = args.wecom_only or env_flag("WECOM_ONLY", default=False)
+    generate_and_send(
         refresh_vocab=args.refresh_vocab,
         api_url=args.api_url,
         subtitle_json=args.subtitle_json,
@@ -69,28 +138,8 @@ def main() -> None:
         wod_date=args.date,
         allow_duplicate=args.allow_duplicate,
         notify_on_error=not args.no_wecom_alert,
+        wecom_only=wecom_only,
     )
-
-    failures: list[str] = []
-    print("\n========== SENDING TO WECOM ==========")
-    try:
-        send_video(video_path)
-        print("WeCom delivery succeeded.")
-    except Exception as exc:
-        failures.append(f"WeCom: {type(exc).__name__}: {exc}")
-        print(f"WeCom delivery FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
-
-    print("\n========== UPLOADING TO BILIBILI ==========")
-    try:
-        upload_bilibili(video_path)
-        print("Bilibili publishing succeeded.")
-    except Exception as exc:
-        failures.append(f"Bilibili: {type(exc).__name__}: {exc}")
-        print(f"Bilibili publishing FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
-
-    if failures:
-        raise SystemExit("Publishing completed with errors: " + " | ".join(failures))
-    print(f"\nAll done: generated and published {video_path.name}")
 
 
 if __name__ == "__main__":

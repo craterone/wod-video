@@ -19,6 +19,7 @@
 | 文件 | 职责 |
 |---|---|
 | `pyproject.toml` | 项目元数据、依赖清单、`package-dir`、`py-modules` 与 `wod-*` CLI 入口配置 |
+| `src/env_loader.py` | 纯标准库 `.env` 加载器（`load_dotenv` / `env_flag`），自动读取仓库根目录 `.env` 且不覆盖已有系统环境变量 |
 | `src/wod_source.py` | **WOD 素材源抽象（`WodSource`）**：包含 `TwigApiSource`（调用 Twig 最新期次接口，校验词头/音频/字幕完整性与重复状态、解析 RSS `xml` 中的 `<link>` 与清洗后的 `<description>`、下载音频）与 `LocalWodSource`（本地离线调试源），并定义 `WodDataMissingError` 与 `DuplicateEpisodeError` |
 | `src/transcript.py` | **词级字幕源抽象（`TranscriptSource`）**：统一输出秒级 `words.json`，提供 `SubtitleJsonTranscriptSource`（支持本地路径或 HTTP(S) URL 下载，原生解析 `data/episode_7151_subtitle.json` 格式的毫秒级分句 token，也兼容 `words.json`） |
 | `src/vocabulary.py` | 单次调用 Groq API（`openai/gpt-oss-120b`）同时挑选 10 个难词及当期主词条封面中文释义，缓存至 `data/vocabulary_cache.json`，并提供词形归一化与索引/释义映射 |
@@ -33,7 +34,7 @@
 | `src/publish_state.py` | 基于 `fcntl.flock` 文件锁维护 `.publish_state.json`，提供期次防重复生成记录（`generated`）与视频 SHA-256 分渠道幂等发布保护（`published`） |
 | `src/send_video.py` | 上传 MP4（≤20MB）并推送至企业微信群机器人，同时提供 `send_text()` / `notify_wecom_error()` 发送文本告警通知 |
 | `src/upload_bilibili.py` | 从 `data/word_card.png` 裁切 4:3 封面，从 `metadata.json` 提取来源链接与清洗后的 `description` 简介并投稿 Bilibili 及加入合集 |
-| `src/generate_and_send.py` | 完整执行“生成视频 + 发布企业微信 + 投稿 Bilibili”（两个发布目标互相独立，任一失败最终返回非零退出码） |
+| `src/generate_and_send.py` | 完整执行“生成视频 + 发布企业微信 + 投稿 Bilibili”（两个发布目标互相独立，任一失败最终返回非零退出码；支持 `--wecom-only` 或 `WECOM_ONLY=true` 仅发送到企业微信） |
 | `install.sh` | 创建 `.venv` 并通过 `pip install -e .` 安装 `pyproject.toml` 定义的依赖 |
 | `cron_daily.sh` | 生产环境每日定时任务脚本（文件锁、加载 `.cron_env`、代理与 CA 配置、Groq 与 Twig 预检、执行发布） |
 
@@ -71,6 +72,9 @@
 # 一键生成并发布到企业微信与 Bilibili
 .venv/bin/python src/generate_and_send.py --refresh-vocab   # 或 .venv/bin/wod-publish --refresh-vocab
 
+# 一键生成并仅发送到企业微信（跳过 Bilibili 投稿）
+.venv/bin/python src/generate_and_send.py --refresh-vocab --wecom-only
+
 # 单独发布（仅用于补发，受 SHA-256 幂等保护）
 .venv/bin/python src/send_video.py data/<video>.mp4
 .venv/bin/python src/upload_bilibili.py data/<video>.mp4
@@ -89,19 +93,20 @@
 3. **字体路径**：
    - 字幕 ASS 使用 `Liberation Sans` 与 `Noto Sans CJK SC`。
    - `generate_vocabulary_end_card()` 优先使用 `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf` 与仓库内 `data/Hiragino Sans GB.otf`。
-4. **必需环境变量**（生产环境由 `.cron_env` 或宿主环境变量注入）：
+4. **必需环境变量**（自动从仓库根目录 `.env` 加载，不覆盖已有系统环境变量；生产环境同时兼容 `.cron_env`）：
    - `TWIG_API_KEY`：Twig 最新 WOD 接口鉴权 Bearer Token。
    - `TWIG_API_URL`：Twig 最新 WOD 接口 URL（可选，默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`）。
    - `GROQ_API_KEY`：Groq API 鉴权，用于预检与 AI 选词。
    - `WECOM_WEBHOOK_KEY`：企业微信群机器人 key（仅填写 key，用于视频发布与重复/缺失告警通知）。
-   - `YT_CRATER_ONE`：Bilibili 上传代理接口（`https://yt.crater.one/api/bilibili/upload`）的 Bearer Token。
+   - `YT_CRATER_ONE`：Bilibili 上传代理接口（`https://yt.crater.one/api/bilibili/upload`）的 Bearer Token（使用 `--wecom-only` 时可不填）。
+   - `WECOM_ONLY`：可选布尔值（`true`/`1`），开启时默认仅发送企业微信。
 5. **网络与代理**：`cron_daily.sh` 显式配置了本地代理（`127.0.0.1:3128`、`socks5h://127.0.0.1:1080`）与系统 CA 证书路径 `/etc/ssl/certs/ca-certificates.crt`。
 
 ## 幂等保护与安全规范
 
 - **期次防重与缺失告警**：不再强校验期次日期必须等于当天（允许次日生成），改为通过 `publish_state.py` 在 `.publish_state.json` 的 `generated` 字段记录已生成的期次。遇到重复期次（`DuplicateEpisodeError`）或音频/字幕/必要元数据缺失（`WodDataMissingError`）时，必须报错中止并通过 `send_video.notify_wecom_error()` 发送企业微信告警。
 - **防重复发布**：`send_video.py` 与 `upload_bilibili.py` 均通过 `publish_state.publish_once()` 对视频内容做 SHA-256 去重，并使用 `fcntl.flock` 防止并发重复发送。不要删除或破坏该保护机制。
-- **敏感信息隔离**：严禁在代码、日志、README 或提交记录中写入任何真实密钥、Token 或 Webhook；`.cron_env`、`test_key.json`、`.publish_state.json`、`.publish_state.lock` 必须保持被 Git 忽略。
+- **敏感信息隔离**：严禁在代码、日志、README 或提交记录中写入任何真实密钥、Token 或 Webhook；`.env`、`.env.local`、`.cron_env`、`test_key.json`、`.publish_state.json`、`.publish_state.lock` 必须保持被 Git 忽略。
 
 ## 开发与修改指南
 

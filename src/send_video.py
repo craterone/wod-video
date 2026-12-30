@@ -14,7 +14,10 @@ from pathlib import Path
 
 import requests
 
+from env_loader import load_dotenv
 from publish_state import publish_once
+
+load_dotenv()
 
 SEND_URL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
 UPLOAD_URL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/upload_media"

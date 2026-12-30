@@ -7,8 +7,11 @@ import os
 import re
 from pathlib import Path
 
+from env_loader import load_dotenv
 from publish_state import publish_once
 from wod_source import build_source_url, load_episode_metadata
+
+load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"

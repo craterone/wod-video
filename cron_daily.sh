@@ -11,14 +11,39 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Cron starts with a minimal environment. Load the project env explicitly.
+PREFLIGHT_ONLY=0
+EXTRA_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --preflight-only)
+      PREFLIGHT_ONLY=1
+      ;;
+    --wecom-only)
+      EXTRA_ARGS+=(--wecom-only)
+      ;;
+    *)
+      log "ERROR: Unknown argument: $arg"
+      exit 1
+      ;;
+  esac
+done
+
+# Cron starts with a minimal environment. Load .env and/or .cron_env explicitly.
+ENV_LOADED=0
+set -a
+if [[ -f .env ]]; then
+  source ./.env
+  ENV_LOADED=1
+fi
 if [[ -f .cron_env ]]; then
   source ./.cron_env
-else
-  log 'ERROR: .cron_env missing.'
-  exit 1
+  ENV_LOADED=1
 fi
 set +a
+if [[ "$ENV_LOADED" -eq 0 ]]; then
+  log 'ERROR: Neither .env nor .cron_env found.'
+  exit 1
+fi
 
 # Cron does not inherit the interactive proxy environment. Set the known local proxies.
 export HTTP_PROXY=http://127.0.0.1:3128 HTTPS_PROXY=http://127.0.0.1:3128
@@ -83,11 +108,15 @@ then
   exit 1
 fi
 
-if [[ "${1:-}" == '--preflight-only' ]]; then
+if [[ "$PREFLIGHT_ONLY" -eq 1 ]]; then
   log 'Preflight passed; test mode exiting without generating/sending.'
   exit 0
 fi
 
 log 'Daily WOD job starting (fresh Groq vocabulary required).'
-.venv/bin/python -u src/generate_and_send.py --refresh-vocab
+if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+  .venv/bin/python -u src/generate_and_send.py --refresh-vocab "${EXTRA_ARGS[@]}"
+else
+  .venv/bin/python -u src/generate_and_send.py --refresh-vocab
+fi
 log 'Daily WOD job completed successfully.'

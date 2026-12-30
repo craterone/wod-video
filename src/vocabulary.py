@@ -8,6 +8,10 @@ import re
 import time
 from pathlib import Path
 
+from env_loader import load_dotenv
+
+load_dotenv()
+
 MODEL = "openai/gpt-oss-120b"
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
 CACHE_FILE = Path(__file__).resolve().parent.parent / "data" / "vocabulary_cache.json"
