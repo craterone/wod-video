@@ -92,7 +92,7 @@
    - `TWIG_API_KEY`：Twig 最新 WOD 接口鉴权 Bearer Token。
    - `TWIG_API_URL`：Twig 最新 WOD 接口 URL（可选，默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`）。
    - `GROQ_API_KEY`：Groq API 鉴权，用于预检与 AI 选词。
-   - `WECOM_WEBHOOK_URL`：企业微信群机器人完整 Webhook URL 或单独的 bot key（用于视频发布与重复/缺失告警通知）。
+   - `WECOM_WEBHOOK_KEY`：企业微信群机器人 key（仅填写 key，用于视频发布与重复/缺失告警通知）。
    - `YT_CRATER_ONE`：Bilibili 上传代理接口（`https://yt.crater.one/api/bilibili/upload`）的 Bearer Token。
 5. **网络与代理**：`cron_daily.sh` 显式配置了本地代理（`127.0.0.1:3128`、`socks5h://127.0.0.1:1080`）与系统 CA 证书路径 `/etc/ssl/certs/ca-certificates.crt`。
 

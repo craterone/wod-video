@@ -83,7 +83,7 @@ Bilibili 投稿配置：
 | `TWIG_API_KEY` | Twig 最新 WOD 接口 Bearer Token（必填） |
 | `TWIG_API_URL` | Twig 最新 WOD 接口地址（可选，默认 `https://twig-server-dev.inky.video/v1/sources/8/episodes/latest`） |
 | `GROQ_API_KEY` | 定时预检与 Groq AI 选词 |
-| `WECOM_WEBHOOK_URL` | 企业微信群机器人完整 Webhook URL 或机器人 key（用于视频推送与重复/缺失告警） |
+| `WECOM_WEBHOOK_KEY` | 企业微信群机器人 key（仅填写 key，用于视频推送与重复/缺失告警） |
 | `YT_CRATER_ONE` | Bilibili 上传代理接口 Bearer Token |
 
 生产环境代理约定：
