@@ -63,15 +63,17 @@
 # 仅从已有音频与字幕 JSON 渲染单阶段视频
 .venv/bin/python src/video.py --subtitle-json data/words.json
 
-# 一键从 Twig 接口生成最终三阶段视频
+# 一键从 Twig 接口生成最终三阶段视频（加 -f/--force 或 --allow-duplicate 可强制重新生成已记录期次）
 .venv/bin/python src/run.py           # 或 .venv/bin/wod-run
+.venv/bin/python src/run.py --force
 
 # 离线模式：跳过 Twig 请求，直接使用本地音频与外部字幕 JSON
 .venv/bin/python src/run.py --skip-fetch --allow-duplicate --no-wecom-alert \
   --subtitle-json data/episode_7151_subtitle.json --word stoic --date 2026-12-29
 
-# 一键生成并发布到企业微信与 Bilibili
+# 一键生成并发布到企业微信与 Bilibili（加 -f/--force 或 --allow-duplicate 可强制重新生成）
 .venv/bin/python src/generate_and_send.py --refresh-vocab   # 或 .venv/bin/wod-publish --refresh-vocab
+.venv/bin/python src/generate_and_send.py --refresh-vocab --force
 
 # 一键生成并仅发送到企业微信（跳过 Bilibili 投稿）
 .venv/bin/python src/generate_and_send.py --refresh-vocab --wecom-only

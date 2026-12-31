@@ -21,6 +21,9 @@ for arg in "$@"; do
     --wecom-only)
       EXTRA_ARGS+=(--wecom-only)
       ;;
+    -f|--force|--allow-duplicate)
+      EXTRA_ARGS+=(--force)
+      ;;
     *)
       log "ERROR: Unknown argument: $arg"
       exit 1

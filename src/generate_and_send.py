@@ -26,11 +26,13 @@ def generate_and_send(
     word: str | None = None,
     wod_date: str | None = None,
     allow_duplicate: bool = False,
+    force: bool = False,
     notify_on_error: bool = True,
     wecom_only: bool = False,
     day_count: int | None = None,
 ) -> Path:
     """生成视频并按配置发布到企业微信（默认同时投稿 Bilibili，wecom_only=True 时仅发送企业微信）。"""
+    skip_duplicate_check = allow_duplicate or force
     video_path = run(
         refresh_vocab=refresh_vocab,
         api_url=api_url,
@@ -41,7 +43,7 @@ def generate_and_send(
         metadata_path=metadata_path,
         word=word,
         wod_date=wod_date,
-        allow_duplicate=allow_duplicate,
+        allow_duplicate=skip_duplicate_check,
         notify_on_error=notify_on_error,
     )
 
@@ -104,9 +106,12 @@ def main() -> None:
         help="段式字幕 JSON 的时间戳单位（默认 ms）",
     )
     parser.add_argument(
+        "-f",
+        "--force",
         "--allow-duplicate",
+        dest="allow_duplicate",
         action="store_true",
-        help="允许重新生成已记录过的期次（默认重复即报错并微信通知）",
+        help="强制重新生成已记录过的期次（跳过重复检查；默认重复即报错并微信通知）",
     )
     parser.add_argument(
         "--no-wecom-alert",

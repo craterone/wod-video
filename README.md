@@ -108,6 +108,9 @@ cd /workspace/wod-video
 # 手动触发每日任务（仅发送到企业微信，跳过 Bilibili 投稿）
 /bin/bash ./cron_daily.sh --wecom-only
 
+# 强制重新生成并发布已记录过的期次（跳过 DuplicateEpisodeError 检查）
+/bin/bash ./cron_daily.sh --force
+
 # 查看日志
 tail -f logs/daily_wod.log
 tail -n 200 logs/daily_wod.log
@@ -121,8 +124,11 @@ tail -n 200 logs/daily_wod.log
 # 默认模式：从 Twig 接口获取最新音频与字幕 JSON 并渲染三阶段视频
 .venv/bin/python src/run.py            # 或 .venv/bin/wod-run
 
-# 本地调试：跳过重复检查并关闭企业微信错误告警
-.venv/bin/python src/run.py --allow-duplicate --no-wecom-alert
+# 强制重新生成已记录过的期次（-f / --force 与 --allow-duplicate 等效）
+.venv/bin/python src/run.py --force
+
+# 本地调试：强制重新生成并关闭企业微信错误告警
+.venv/bin/python src/run.py --force --no-wecom-alert
 
 # 离线模式：跳过 Twig 请求，直接使用本地已有音频与字幕 JSON 渲染
 .venv/bin/python src/run.py --skip-fetch --allow-duplicate --no-wecom-alert \
@@ -140,6 +146,9 @@ tail -n 200 logs/daily_wod.log
 
 # 生成并仅发送到企业微信（跳过 Bilibili 投稿）
 .venv/bin/python src/generate_and_send.py --refresh-vocab --wecom-only
+
+# 强制重新生成并发布（忽略已生成期次的重复检查）
+.venv/bin/python src/generate_and_send.py --refresh-vocab --force
 ```
 
 ### 单阶段独立运行

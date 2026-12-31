@@ -391,7 +391,8 @@ class TwigApiSource:
                 prev_video = previous.get("video", "")
                 raise DuplicateEpisodeError(
                     f"Duplicate WOD episode: {word} ({wod_date}, {episode_key}) "
-                    f"was already generated at {prev_time} ({prev_video})."
+                    f"was already generated at {prev_time} ({prev_video}). "
+                    "Pass --force (or --allow-duplicate) to regenerate."
                 )
 
         audio_path = self.data_dir / "audio.mp3"

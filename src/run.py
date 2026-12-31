@@ -119,11 +119,13 @@ def run(
     word: str | None = None,
     wod_date: str | None = None,
     allow_duplicate: bool = False,
+    force: bool = False,
     notify_on_error: bool = True,
     wod_source: WodSource | None = None,
     transcript_source: TranscriptSource | None = None,
 ) -> Path:
     """执行端到端 WOD 学习视频生成流水线并返回最终压缩后的 MP4 路径。"""
+    skip_duplicate_check = allow_duplicate or force
     try:
         resolved_wod_source = _resolve_wod_source(
             wod_source=wod_source,
@@ -134,7 +136,7 @@ def run(
             metadata_path=metadata_path,
             word=word,
             wod_date=wod_date,
-            allow_duplicate=allow_duplicate,
+            allow_duplicate=skip_duplicate_check,
         )
 
         print("\n========== WOD VIDEO PIPELINE ==========")
@@ -142,14 +144,15 @@ def run(
         episode = resolved_wod_source.fetch()
 
         # 对于 LocalWodSource 或自定义 wod_source，同样执行防重复生成校验
-        if not allow_duplicate:
+        if not skip_duplicate_check:
             previous = get_generated_episode(episode.episode_key)
             if previous is not None:
                 prev_time = previous.get("generated_at", "unknown time")
                 prev_video = previous.get("video", "")
                 raise DuplicateEpisodeError(
                     f"Duplicate WOD episode: {episode.word} ({episode.date}, {episode.episode_key}) "
-                    f"was already generated at {prev_time} ({prev_video})."
+                    f"was already generated at {prev_time} ({prev_video}). "
+                    "Pass --force (or --allow-duplicate) to regenerate."
                 )
 
         output = DATA / episode.output_filename
@@ -239,9 +242,12 @@ def main() -> None:
         help="段式字幕 JSON 的时间戳单位（默认 ms）",
     )
     parser.add_argument(
+        "-f",
+        "--force",
         "--allow-duplicate",
+        dest="allow_duplicate",
         action="store_true",
-        help="允许重新生成已记录过的期次（默认重复即报错并微信通知）",
+        help="强制重新生成已记录过的期次（跳过重复检查；默认重复即报错并微信通知）",
     )
     parser.add_argument(
         "--no-wecom-alert",

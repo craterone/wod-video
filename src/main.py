@@ -36,9 +36,12 @@ def main() -> None:
         help="覆盖环境变量 TWIG_API_URL 的接口地址",
     )
     parser.add_argument(
+        "-f",
+        "--force",
         "--allow-duplicate",
+        dest="allow_duplicate",
         action="store_true",
-        help="跳过已生成期次的重复检查",
+        help="强制拉取并跳过已生成期次的重复检查",
     )
     args = parser.parse_args()
 
